@@ -1,10 +1,9 @@
 import React from 'react';
 import {
+  Home,
   ListTodo,
-  PlusCircle,
-  Radio,
-  Sparkles,
-  SlidersHorizontal,
+  BarChart3,
+  Settings as SettingsIcon,
 } from 'lucide-react';
 import type { AppTab } from '../types';
 import { audioService } from '../services/audioService';
@@ -28,71 +27,71 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     onTabChange(tab);
   };
 
+  const isHomeActive = activeTab === 'home';
+  const isTasksActive = activeTab === 'tasks' || activeTab === 'reminders' || activeTab === 'capture';
+  const isStatsActive = activeTab === 'stats' || activeTab === 'radar' || activeTab === 'habits';
+  const isSettingsActive = activeTab === 'settings';
+
   return (
-    <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
-      <button
-        type="button"
-        className={`bottom-nav-item ${activeTab === 'reminders' ? 'active' : ''}`}
-        onClick={() => handleSelectTab('reminders')}
-        aria-label="Reminders list"
-      >
-        <div className="nav-icon-wrap">
-          <ListTodo size={20} />
-          {pendingCount > 0 && (
-            <span className="nav-badge-count">{pendingCount}</span>
-          )}
-        </div>
-        <span className="nav-label">Reminders</span>
-      </button>
+    <div className="bottom-nav-dock-container">
+      <nav className="soft-floating-dock" aria-label="Navigation Bar">
+        {/* 1. HOME */}
+        <button
+          type="button"
+          className={`soft-dock-btn ${isHomeActive ? 'active' : ''}`}
+          onClick={() => handleSelectTab('home')}
+          aria-label="Home"
+        >
+          <div className="soft-dock-icon-wrap">
+            <Home size={20} />
+          </div>
+          <span className="soft-dock-label">HOME</span>
+        </button>
 
-      <button
-        type="button"
-        className={`bottom-nav-item ${activeTab === 'capture' ? 'active' : ''}`}
-        onClick={() => handleSelectTab('capture')}
-        aria-label="Capture new reminder"
-      >
-        <div className="nav-icon-wrap action-center">
-          <PlusCircle size={22} />
-        </div>
-        <span className="nav-label">Capture</span>
-      </button>
+        {/* 2. TASKS */}
+        <button
+          type="button"
+          className={`soft-dock-btn ${isTasksActive ? 'active' : ''}`}
+          onClick={() => handleSelectTab('tasks')}
+          aria-label="Tasks"
+        >
+          <div className="soft-dock-icon-wrap">
+            <ListTodo size={20} />
+            {pendingCount > 0 && (
+              <span className="soft-dock-badge">{pendingCount}</span>
+            )}
+          </div>
+          <span className="soft-dock-label">TASKS</span>
+        </button>
 
-      <button
-        type="button"
-        className={`bottom-nav-item ${activeTab === 'radar' ? 'active' : ''}`}
-        onClick={() => handleSelectTab('radar')}
-        aria-label="Context and geofence radar"
-      >
-        <div className="nav-icon-wrap">
-          <Radio size={20} />
-          {hasActiveAlert && <span className="nav-badge-dot" />}
-        </div>
-        <span className="nav-label">Radar</span>
-      </button>
+        {/* 3. STATS */}
+        <button
+          type="button"
+          className={`soft-dock-btn ${isStatsActive ? 'active' : ''}`}
+          onClick={() => handleSelectTab('stats')}
+          aria-label="Stats"
+        >
+          <div className="soft-dock-icon-wrap">
+            <BarChart3 size={20} />
+            {hasActiveAlert && <span className="soft-dock-alert-dot" />}
+          </div>
+          <span className="soft-dock-label">STATS</span>
+        </button>
 
-      <button
-        type="button"
-        className={`bottom-nav-item ${activeTab === 'habits' ? 'active' : ''}`}
-        onClick={() => handleSelectTab('habits')}
-        aria-label="Habit AI and patterns"
-      >
-        <div className="nav-icon-wrap">
-          <Sparkles size={20} />
-        </div>
-        <span className="nav-label">Habit AI</span>
-      </button>
-
-      <button
-        type="button"
-        className={`bottom-nav-item ${activeTab === 'settings' ? 'active' : ''}`}
-        onClick={() => handleSelectTab('settings')}
-        aria-label="Settings and places"
-      >
-        <div className="nav-icon-wrap">
-          <SlidersHorizontal size={20} />
-        </div>
-        <span className="nav-label">Settings</span>
-      </button>
-    </nav>
+        {/* 4. SETTINGS */}
+        <button
+          type="button"
+          className={`soft-dock-btn ${isSettingsActive ? 'active' : ''}`}
+          onClick={() => handleSelectTab('settings')}
+          aria-label="Settings"
+        >
+          <div className="soft-dock-icon-wrap">
+            <SettingsIcon size={20} />
+          </div>
+          <span className="soft-dock-label">SETTINGS</span>
+        </button>
+      </nav>
+    </div>
   );
 };
+

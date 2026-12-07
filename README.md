@@ -97,20 +97,30 @@ Built following the guiding principles in [`smart-reminder-app-rules.md`](./smar
 
 ## Getting Started
 
-### 1. Run Locally
+### 1. Run Frontend & Connected Backend Concurrently
 ```bash
 npm install
 npm run dev
 ```
-Open **`http://localhost:5173/`** in your browser (Google Chrome or Microsoft Edge recommended for voice dictation).
+- **Backend API Server**: Runs on `http://localhost:3001` with user authentication, persistent JSON storage, and REST endpoints.
+- **Frontend App**: Runs on `http://localhost:5173` with automatic `/api` proxy to the backend.
 
-### 2. Run Automated Unit Tests
+### 2. Multi-User Authentication & Unique User IDs
+- **Login / Register Page**: Switch between **Sign In** and **Create Account**.
+- **Quick 1-Click Demo Accounts**:
+  - **Syed Arshad** (`syed@example.com` / `password123`) → Isolated User ID: `usr_syed_arshad`
+  - **Sarah Chen** (`sarah@tech.co` / `password123`) → Isolated User ID: `usr_sarah_chen`
+- **Data Isolation**: Each user has their own strictly isolated reminders, geofences, and habit routines stored under their unique `user_id`.
+- **Backend Status Bar**: Displays real-time API health (`🟢 Backend API (Port 3001)`), live response latency, and active user ID with 1-click copy.
+- **Account Modal**: Click your profile in the top-right header to view your User ID, inspect workspace statistics, switch accounts, or log out.
+
+### 3. Run Automated Unit Tests
 ```bash
 npm test
 ```
-Executes 11 unit tests covering parser semantics, geofence trigger evaluation, and habit feedback loops via Vitest.
+Executes 15 unit tests covering parser semantics, geofence trigger evaluation, per-user storage, and habit feedback loops via Vitest.
 
-### 3. Production Build
+### 4. Production Build
 ```bash
 npm run build
 ```

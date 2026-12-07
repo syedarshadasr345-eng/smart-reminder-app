@@ -6,13 +6,14 @@ export type ReminderStatus = 'pending' | 'delivered' | 'snoozed' | 'dismissed' |
 
 export type ReminderSource = 'user_manual' | 'ai_suggested';
 
-export type ReminderCategory = 'item' | 'task' | 'errand' | 'habit';
+export type ReminderCategory = 'item' | 'task' | 'errand' | 'habit' | 'health' | 'study' | 'focus';
 
 export interface TriggerConfig {
   // Time trigger config
   scheduled_at?: string; // ISO string
   recurrence_rule?: string; // e.g. "FREQ=WEEKLY;BYDAY=MO"
   time_label?: string; // e.g. "Tomorrow, 8:00 AM"
+  specific_time?: string; // e.g. "8:00 PM"
 
   // Location trigger config
   place_id?: string;
@@ -105,4 +106,29 @@ export interface AppSettings {
   claude_api_key?: string;
 }
 
-export type AppTab = 'reminders' | 'capture' | 'radar' | 'habits' | 'settings';
+export type AppTab = 'home' | 'tasks' | 'stats' | 'reminders' | 'capture' | 'radar' | 'habits' | 'settings';
+
+export interface UserProfile {
+  id: string; // e.g. "usr_syed_arshad"
+  name: string;
+  email: string;
+  avatar?: string;
+  role?: string;
+  created_at?: string;
+}
+
+export interface AuthState {
+  user: UserProfile | null;
+  token: string | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+}
+
+export type BackendConnectionState = 'connected' | 'connecting' | 'offline';
+
+export interface BackendSyncStatus {
+  state: BackendConnectionState;
+  latencyMs: number;
+  lastSyncedAt: string | null;
+  error?: string | null;
+}

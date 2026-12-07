@@ -10,14 +10,19 @@ import {
   Vibrate,
   Volume2,
   CheckCircle2,
+  Bell,
+  AlertCircle,
 } from 'lucide-react';
 import type { AppSettings, Place } from '../types';
 import { audioService } from '../services/audioService';
 import { storageService } from '../services/storageService';
+import { triggerEngine } from '../services/triggerEngine';
+import type { BrowserNotificationPermission } from '../services/triggerEngine';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  userId?: string;
   settings: AppSettings;
   places: Place[];
   onUpdateSettings: (newSettings: AppSettings) => void;
@@ -30,6 +35,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
+  userId,
   settings,
   places,
   onUpdateSettings,
@@ -42,15 +48,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newPlaceName, setNewPlaceName] = useState('');
   const [newPlaceRadius, setNewPlaceRadius] = useState('100');
   const [newPlaceType, setNewPlaceType] = useState<Place['type']>('custom');
+  const [placeError, setPlaceError] = useState<string | null>(null);
   const [importText, setImportText] = useState('');
   const [showImportBox, setShowImportBox] = useState(false);
   const [copiedNotification, setCopiedNotification] = useState('');
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(() =>
+    triggerEngine.getBrowserNotificationPermission()
+  );
 
   if (!isOpen) return null;
 
+  const handleRequestNotifications = async () => {
+    audioService.triggerHaptic('light');
+    const res = await triggerEngine.requestBrowserNotificationPermission();
+    setNotifPermission(res);
+    if (res === 'granted') {
+      triggerEngine.sendBrowserNotification(
+        'Smart Reminder Alerts Enabled',
+        'You will now receive browser notifications for scheduled reminders.'
+      );
+      setCopiedNotification('Browser notifications enabled!');
+      setTimeout(() => setCopiedNotification(''), 3000);
+    }
+  };
+
   const handleCreatePlace = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPlaceName.trim() || !onAddPlace) return;
+    setPlaceError(null);
+    if (!newPlaceName.trim()) {
+      setPlaceError('Please enter a name for the saved place.');
+      return;
+    }
+    const radius = parseInt(newPlaceRadius, 10);
+    if (Number.isNaN(radius) || radius < 50 || radius > 1000) {
+      setPlaceError('Radius must be between 50 and 1000 meters.');
+      return;
+    }
+    if (!onAddPlace) return;
 
     audioService.triggerHaptic('success');
     const newPlace: Place = {
@@ -59,7 +94,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       type: newPlaceType,
       latitude: 37.7749 + (Math.random() - 0.5) * 0.05,
       longitude: -122.4194 + (Math.random() - 0.5) * 0.05,
-      radius_meters: parseInt(newPlaceRadius, 10) || 100,
+      radius_meters: radius,
       icon: 'map-pin',
     };
 
@@ -68,17 +103,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setShowAddPlace(false);
   };
 
-  const handleExportData = () => {
+  const handleExportData = async () => {
     audioService.triggerHaptic('light');
-    const backupJson = storageService.exportBackup();
-    navigator.clipboard.writeText(backupJson);
-    setCopiedNotification('Backup JSON copied to clipboard!');
-    setTimeout(() => setCopiedNotification(''), 3000);
+    setSettingsError(null);
+    try {
+      const backupJson = storageService.exportBackup(userId);
+      await navigator.clipboard.writeText(backupJson);
+      setCopiedNotification('Backup JSON copied to clipboard!');
+      setTimeout(() => setCopiedNotification(''), 3000);
+    } catch {
+      setSettingsError('Could not copy to clipboard. Check browser clipboard permissions.');
+    }
   };
 
   const handleImportData = () => {
-    if (!importText.trim()) return;
-    const success = storageService.importBackup(importText.trim());
+    setSettingsError(null);
+    if (!importText.trim()) {
+      setSettingsError('Please paste your backup JSON before restoring.');
+      return;
+    }
+    const success = storageService.importBackup(importText.trim(), userId);
     if (success) {
       audioService.triggerHaptic('success');
       setCopiedNotification('Backup restored successfully!');
@@ -88,7 +132,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTimeout(() => setCopiedNotification(''), 3000);
     } else {
       audioService.triggerHaptic('alert');
-      alert('Invalid backup JSON format. Please check and try again.');
+      setSettingsError('Invalid backup JSON format. Please check and try again.');
     }
   };
 
@@ -108,6 +152,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>{copiedNotification}</span>
           </div>
         )}
+
+        {settingsError && (
+          <div className="inline-form-error" role="alert" style={{ marginBottom: '12px' }}>
+            <AlertCircle size={14} />
+            <span>{settingsError}</span>
+          </div>
+        )}
+
+        {/* Browser Push Notification Permission */}
+        <div className="setting-row">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Bell size={16} color="#10b981" />
+            <div>
+              <div className="setting-label">Browser Notifications</div>
+              <div className="setting-desc">
+                {notifPermission === 'granted'
+                  ? 'Allowed — alerts will appear even when tab is minimized'
+                  : notifPermission === 'denied'
+                  ? 'Blocked in browser settings (in-app toast & chimes still work)'
+                  : notifPermission === 'unsupported'
+                  ? 'Not supported in this browser (in-app toast & chimes active)'
+                  : 'Allow desktop/mobile notifications for scheduled alerts'}
+              </div>
+            </div>
+          </div>
+          {notifPermission === 'default' ? (
+            <button
+              type="button"
+              className="context-pill"
+              style={{ fontSize: '11px', color: '#34d399', borderColor: 'rgba(16,185,129,0.4)' }}
+              onClick={handleRequestNotifications}
+            >
+              Enable
+            </button>
+          ) : (
+            <span style={{ fontSize: '11px', fontWeight: 600, color: notifPermission === 'granted' ? '#34d399' : '#f59e0b' }}>
+              {notifPermission === 'granted' ? 'Enabled' : notifPermission === 'denied' ? 'Blocked' : 'In-App'}
+            </span>
+          )}
+        </div>
 
         {/* Quiet Hours */}
         <div className="setting-row">
@@ -234,15 +318,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Add New Place Form */}
           {showAddPlace && (
-            <form onSubmit={handleCreatePlace} style={{ background: 'rgba(255,255,255,0.03)', padding: '10px', borderRadius: '8px', marginBottom: '10px' }}>
+            <form onSubmit={handleCreatePlace} noValidate style={{ background: 'rgba(255,255,255,0.03)', padding: '10px', borderRadius: '8px', marginBottom: '10px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {placeError && (
+                  <div className="inline-form-error" role="alert">
+                    <AlertCircle size={13} />
+                    <span>{placeError}</span>
+                  </div>
+                )}
                 <input
                   type="text"
                   className="setting-input"
                   placeholder="Place Name (e.g. Grandma's House, Library)"
                   value={newPlaceName}
-                  onChange={(e) => setNewPlaceName(e.target.value)}
-                  required
+                  onChange={(e) => {
+                    setNewPlaceName(e.target.value);
+                    if (placeError) setPlaceError(null);
+                  }}
                 />
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                   <select

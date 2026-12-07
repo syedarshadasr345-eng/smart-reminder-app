@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
-import { MapPin, Navigation, Clock, Calendar, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  Radio,
+  MapPin,
+  Home,
+  Sliders,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Calendar,
+} from 'lucide-react';
 import type { Place, SimulatedContext } from '../types';
+import { audioService } from '../services/audioService';
 
 interface ContextSimulatorProps {
   context: SimulatedContext;
@@ -18,7 +28,9 @@ export const ContextSimulator: React.FC<ContextSimulatorProps> = ({
   onSimulateGeofenceEntry,
 }) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const currentPlace = places.find((p) => p.id === context.currentPlaceId) || places[0];
+  const currentPlace =
+    places?.find((p) => p.id === context.currentPlaceId) || places?.[0];
+  const currentPlaceName = currentPlace?.name || 'Home';
 
   const handleSetCalendarEvent = (title: string | null) => {
     if (!title) {
@@ -28,110 +40,167 @@ export const ContextSimulator: React.FC<ContextSimulatorProps> = ({
         upcomingCalendarEvent: {
           id: `evt-${Date.now()}`,
           title,
-          start_time: new Date(Date.now() + 1800000).toISOString(), // 30 min from now
+          start_time: new Date(Date.now() + 1800000).toISOString(),
         },
       });
     }
   };
 
   return (
-    <div className="context-sim-card">
-      <div className="context-sim-header">
-        <div className="context-sim-title">
-          <span className="pulse-dot" />
-          <span>Active Context Simulator</span>
+    <div className="theme-context-simulator-card" id="active-context-simulator">
+      {/* Top Header Row */}
+      <div className="simulator-header-row">
+        <div className="simulator-title-group">
+          <div className="simulator-radar-icon">
+            <Radio size={16} color="#34d399" />
+          </div>
+          <span className="simulator-heading">Active Context Simulator</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-            {context.currentMovementState.toUpperCase()}
-          </span>
+
+        {/* Movement State Pill Dropdown button */}
+        <button
+          type="button"
+          className="simulator-state-dropdown-btn"
+          onClick={() => setShowAdvanced(!showAdvanced)}
+        >
+          <span>{context.currentMovementState.toUpperCase()}</span>
+          {showAdvanced ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+        </button>
+      </div>
+
+      {/* Simulated Location Row */}
+      <div className="simulator-location-label-row">
+        <span className="location-label-text">Simulated Location:</span>
+        <div className="location-active-badge">
+          <MapPin size={12} color="#34d399" />
+          <span>{currentPlaceName}</span>
+        </div>
+      </div>
+
+      {/* Scenic Night House Banner Area */}
+      <div className="simulator-scenic-banner">
+        <div className="simulator-house-backdrop" />
+        <div className="simulator-backdrop-overlay" />
+
+        {/* Action Button Controls over banner / inside container */}
+        <div className="simulator-actions-row">
           <button
             type="button"
-            className="icon-btn"
-            style={{ width: '22px', height: '22px' }}
-            onClick={() => setShowAdvanced(!showAdvanced)}
-            title="Toggle time & calendar simulation"
+            className="sim-btn sim-btn-leaving"
+            onClick={() => {
+              audioService.triggerHaptic('medium');
+              onSimulateGeofenceExit();
+            }}
+            title="Simulate departing / leaving current geofence"
           >
-            {showAdvanced ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            <Home size={15} />
+            <span>Leaving {currentPlaceName}</span>
+          </button>
+
+          <button
+            type="button"
+            className="sim-btn sim-btn-arriving"
+            onClick={() => {
+              audioService.triggerHaptic('medium');
+              onSimulateGeofenceEntry();
+            }}
+            title="Simulate arriving at current geofence"
+          >
+            <MapPin size={15} />
+            <span>Arriving {currentPlaceName}</span>
+          </button>
+
+          <button
+            type="button"
+            className="sim-btn sim-btn-custom"
+            onClick={() => {
+              audioService.triggerHaptic('light');
+              setShowAdvanced(!showAdvanced);
+            }}
+            title="Configure custom locations and context options"
+          >
+            <Sliders size={14} />
+            <span>Custom Context</span>
           </button>
         </div>
       </div>
 
-      {/* Place Selector */}
-      <div style={{ marginBottom: '8px' }}>
-        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '5px' }}>
-          Simulated Location:
-        </div>
-        <div className="context-pill-group">
-          {places.map((place) => (
-            <button
-              key={place.id}
-              className={`context-pill ${context.currentPlaceId === place.id ? 'active' : ''}`}
-              onClick={() => onUpdateContext({ currentPlaceId: place.id, currentMovementState: 'stationary' })}
-            >
-              <MapPin size={12} />
-              <span>{place.name}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Movement / Geofence Event Trigger */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '8px' }}>
-        <button
-          className="context-pill"
-          style={{ background: 'rgba(244, 63, 94, 0.12)', borderColor: 'rgba(244, 63, 94, 0.3)', color: '#fda4af' }}
-          onClick={onSimulateGeofenceExit}
-          title="Simulates stepping out of current geofence radius"
-        >
-          <Navigation size={12} />
-          <span>Leave {currentPlace.name} (Exit Geofence)</span>
-        </button>
-
-        <button
-          className="context-pill"
-          style={{ background: 'rgba(16, 185, 129, 0.12)', borderColor: 'rgba(16, 185, 129, 0.3)', color: '#6ee7b7' }}
-          onClick={onSimulateGeofenceEntry}
-          title="Simulates arriving into place geofence"
-        >
-          <MapPin size={12} />
-          <span>Arrive at {currentPlace.name}</span>
-        </button>
-      </div>
-
-      {/* Advanced Simulator: Calendar & Time Simulation */}
+      {/* Advanced Drawer: Location Picker, Calendar & Time simulation */}
       {showAdvanced && (
-        <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-          {/* Simulated Time Checkpoints */}
-          <div style={{ marginBottom: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-              <Clock size={11} />
-              <span>Simulated Clock Mode:</span>
+        <div className="simulator-advanced-drawer">
+          {/* Quick Place Selection */}
+          <div className="drawer-section">
+            <div className="drawer-label">
+              <MapPin size={11} /> Select Geofence Anchor:
             </div>
-            <div className="context-pill-group">
+            <div className="drawer-pills-row">
+              {places.map((place) => (
+                <button
+                  key={place.id}
+                  type="button"
+                  className={`drawer-pill ${
+                    context.currentPlaceId === place.id ? 'active' : ''
+                  }`}
+                  onClick={() =>
+                    onUpdateContext({
+                      currentPlaceId: place.id,
+                      currentMovementState: 'stationary',
+                    })
+                  }
+                >
+                  <MapPin size={11} />
+                  <span>{place.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Time Checkpoints */}
+          <div className="drawer-section">
+            <div className="drawer-label">
+              <Clock size={11} /> Simulated Clock Checkpoint:
+            </div>
+            <div className="drawer-pills-row">
               <button
-                className={`context-pill ${context.useRealTime ? 'active' : ''}`}
+                type="button"
+                className={`drawer-pill ${context.useRealTime ? 'active' : ''}`}
                 onClick={() => onUpdateContext({ useRealTime: true })}
               >
                 <span>Live Device Time</span>
               </button>
               <button
-                className={`context-pill ${!context.useRealTime && context.simulatedTime.includes('T08:00') ? 'active' : ''}`}
+                type="button"
+                className={`drawer-pill ${
+                  !context.useRealTime &&
+                  context.simulatedTime.includes('T08:00')
+                    ? 'active'
+                    : ''
+                }`}
                 onClick={() =>
                   onUpdateContext({
                     useRealTime: false,
-                    simulatedTime: `${new Date().toISOString().slice(0, 10)}T08:00:00.000Z`,
+                    simulatedTime: `${new Date()
+                      .toISOString()
+                      .slice(0, 10)}T08:00:00.000Z`,
                   })
                 }
               >
-                <span>8:00 AM (Morning Brief)</span>
+                <span>8:00 AM (Morning Departure)</span>
               </button>
               <button
-                className={`context-pill ${!context.useRealTime && context.simulatedTime.includes('T23:00') ? 'active' : ''}`}
+                type="button"
+                className={`drawer-pill ${
+                  !context.useRealTime &&
+                  context.simulatedTime.includes('T23:00')
+                    ? 'active'
+                    : ''
+                }`}
                 onClick={() =>
                   onUpdateContext({
                     useRealTime: false,
-                    simulatedTime: `${new Date().toISOString().slice(0, 10)}T23:00:00.000Z`,
+                    simulatedTime: `${new Date()
+                      .toISOString()
+                      .slice(0, 10)}T23:00:00.000Z`,
                   })
                 }
               >
@@ -140,38 +209,41 @@ export const ContextSimulator: React.FC<ContextSimulatorProps> = ({
             </div>
           </div>
 
-          {/* Calendar simulation */}
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-              <Calendar size={11} />
-              <span>Upcoming Calendar Event Context:</span>
+          {/* Calendar Event Context */}
+          <div className="drawer-section">
+            <div className="drawer-label">
+              <Calendar size={11} /> Calendar Event Context:
             </div>
-            <div className="context-pill-group">
+            <div className="drawer-pills-row">
               <button
-                className={`context-pill ${context.upcomingCalendarEvent?.title === 'Product Review Sync' ? 'active' : ''}`}
+                type="button"
+                className={`drawer-pill ${
+                  context.upcomingCalendarEvent?.title === 'Product Review Sync'
+                    ? 'active'
+                    : ''
+                }`}
                 onClick={() => handleSetCalendarEvent('Product Review Sync')}
               >
                 <span>Product Review Sync</span>
               </button>
               <button
-                className={`context-pill ${context.upcomingCalendarEvent?.title === 'Dentist Appointment' ? 'active' : ''}`}
+                type="button"
+                className={`drawer-pill ${
+                  context.upcomingCalendarEvent?.title === 'Dentist Appointment'
+                    ? 'active'
+                    : ''
+                }`}
                 onClick={() => handleSetCalendarEvent('Dentist Appointment')}
               >
                 <span>Dentist Appointment</span>
               </button>
-              <button
-                className={`context-pill ${context.upcomingCalendarEvent?.title === 'Flight to New York' ? 'active' : ''}`}
-                onClick={() => handleSetCalendarEvent('Flight to New York')}
-              >
-                <span>Flight to New York</span>
-              </button>
               {context.upcomingCalendarEvent && (
                 <button
-                  className="context-pill"
-                  style={{ color: 'var(--text-muted)' }}
+                  type="button"
+                  className="drawer-pill clear-pill"
                   onClick={() => handleSetCalendarEvent(null)}
                 >
-                  <span>Clear</span>
+                  <span>Clear Event</span>
                 </button>
               )}
             </div>

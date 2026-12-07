@@ -38,4 +38,15 @@ describe('ParserService', () => {
     expect(result.trigger_type).toBe('calendar');
     expect(result.trigger_config.event_keyword).toBe('flight');
   });
+
+  it('should parse combined day and clock time like tomorrow 6pm', () => {
+    const raw = 'call mom tomorrow 6pm';
+    const result = parserService.parseLocal(raw, DEFAULT_PLACES);
+
+    expect(result.trigger_type).toBe('time');
+    expect(result.trigger_config.scheduled_at).toBeDefined();
+    const parsedDate = new Date(result.trigger_config.scheduled_at!);
+    expect(parsedDate.getHours()).toBe(18);
+    expect(parsedDate.getMinutes()).toBe(0);
+  });
 });

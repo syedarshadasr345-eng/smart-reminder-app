@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type {
   ReminderItem,
   Place,
@@ -9,14 +9,19 @@ import type {
   ReminderCategory,
   TriggerType,
   AppTab,
+  UserProfile,
 } from './types';
 import { storageService } from './services/storageService';
-import { triggerEngine } from './services/triggerEngine';
+import { apiService } from './services/apiService';
+import { triggerEngine, formatScheduledLabel } from './services/triggerEngine';
 import type { TriggerAlertEvent } from './services/triggerEngine';
 import { habitEngine } from './services/habitEngine';
 import { audioService } from './services/audioService';
 
 import { Header } from './components/Header';
+import { BackendStatusBar } from './components/BackendStatusBar';
+import { LoginPage } from './components/LoginPage';
+import { UserAccountModal } from './components/UserAccountModal';
 import { ContextSimulator } from './components/ContextSimulator';
 import { CaptureBar } from './components/CaptureBar';
 import { ProactiveCard } from './components/ProactiveCard';
@@ -28,42 +33,307 @@ import { NotificationToast } from './components/NotificationToast';
 import { BottomNav } from './components/BottomNav';
 import { ContextRadarView } from './components/ContextRadarView';
 import { EditReminderModal } from './components/EditReminderModal';
+import { SoftDayDashboard } from './components/SoftDayDashboard';
+import { DashboardSideWidgets } from './components/DashboardSideWidgets';
 
 export function App() {
-  const [reminders, setReminders] = useState<ReminderItem[]>(() => storageService.getReminders());
-  const [places, setPlaces] = useState<Place[]>(() => storageService.getPlaces());
-  const [patterns, setPatterns] = useState<UserSummaryPattern[]>(() => storageService.getPatterns());
-  const [settings, setSettings] = useState<AppSettings>(() => storageService.getSettings());
+  // Authentication & Current User State
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => apiService.getStoredUser());
+  const [isAccountOpen, setIsAccountOpen] = useState(false);
+
+  // Theme state ('light' | 'dark')
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('soft_day_theme') as 'light' | 'dark';
+      if (saved) return saved;
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', theme);
+      try {
+        localStorage.setItem('soft_day_theme', theme);
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }, [theme]);
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
+
+  // Live real-world time ticker for header & widgets
+  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Core App Data States (Scoped by user)
+  const [reminders, setReminders] = useState<ReminderItem[]>(() => storageService.getReminders(currentUser?.id));
+  const [places, setPlaces] = useState<Place[]>(() => storageService.getPlaces(currentUser?.id));
+  const [patterns, setPatterns] = useState<UserSummaryPattern[]>(() => storageService.getPatterns(currentUser?.id));
+  const [settings, setSettings] = useState<AppSettings>(() => storageService.getSettings(currentUser?.id));
   const [context, setContext] = useState<SimulatedContext>(() => storageService.getContext());
 
-  const [activeTab, setActiveTab] = useState<AppTab>('reminders');
-  const [viewMode, setViewMode] = useState<'frame' | 'mobile' | 'expanded'>('frame');
+  // UI Navigation & View States
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [viewMode, setViewMode] = useState<'frame' | 'mobile' | 'expanded'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('soft_day_view_mode') as 'frame' | 'mobile' | 'expanded';
+      if (saved) return saved;
+      return window.innerWidth >= 1024 ? 'expanded' : 'frame';
+    }
+    return 'frame';
+  });
   const [activeAlert, setActiveAlert] = useState<TriggerAlertEvent | null>(null);
   const [isHabitsOpen, setIsHabitsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [editingReminder, setEditingReminder] = useState<ReminderItem | null>(null);
   const [showMorningBrief, setShowMorningBrief] = useState(true);
+  const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
+  const [isLoadingData, setIsLoadingData] = useState(false);
+  const [feedbackToast, setFeedbackToast] = useState<{
+    message: string;
+    undoLabel?: string;
+    onUndo?: () => void;
+  } | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const firedOccurrencesRef = useRef<Set<string>>(
+    new Set(storageService.getFiredOccurrences(currentUser?.id))
+  );
 
-  // Sync state changes to storage
+  const showToast = useCallback(
+    (message: string, onUndo?: () => void, undoLabel = 'Undo') => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      setFeedbackToast({ message, onUndo, undoLabel });
+      feedbackTimerRef.current = setTimeout(() => {
+        setFeedbackToast(null);
+      }, 6000);
+    },
+    []
+  );
+
+  // Close open modals on Escape key
   useEffect(() => {
-    storageService.saveReminders(reminders);
-  }, [reminders]);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingReminder) setEditingReminder(null);
+      else if (isSettingsOpen) setIsSettingsOpen(false);
+      else if (isHabitsOpen) setIsHabitsOpen(false);
+      else if (isAccountOpen) setIsAccountOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [editingReminder, isSettingsOpen, isHabitsOpen, isAccountOpen]);
+
+  // Safe ref to latest state for visibilitychange & interval trigger checks
+  const triggerStateRef = useRef({
+    reminders,
+    context,
+    places,
+    settings,
+    userId: currentUser?.id,
+  });
+  useEffect(() => {
+    triggerStateRef.current = { reminders, context, places, settings, userId: currentUser?.id };
+  }, [reminders, context, places, settings, currentUser?.id]);
+
+  // Load user data from Backend API (with local fallback)
+  const loadUserData = useCallback(async (userId: string) => {
+    setIsLoadingData(true);
+    firedOccurrencesRef.current = new Set(storageService.getFiredOccurrences(userId));
+    try {
+      const [userReminders, userPlaces, userPatterns, userSettings] = await Promise.all([
+        apiService.getReminders(),
+        apiService.getPlaces(),
+        apiService.getPatterns(),
+        apiService.getSettings(),
+      ]);
+
+      setReminders(userReminders);
+      setPlaces(userPlaces);
+      setPatterns(userPatterns);
+      setSettings(userSettings);
+
+      if (userPlaces && userPlaces.length > 0) {
+        setContext((prev) => {
+          const exists = userPlaces.some((p) => p.id === prev.currentPlaceId);
+          return exists ? prev : { ...prev, currentPlaceId: userPlaces[0].id };
+        });
+      }
+    } catch {
+      // Offline fallback
+      const fallbackReminders = storageService.getReminders(userId);
+      const fallbackPlaces = storageService.getPlaces(userId);
+      const fallbackPatterns = storageService.getPatterns(userId);
+      const fallbackSettings = storageService.getSettings(userId);
+
+      setReminders(fallbackReminders);
+      setPlaces(fallbackPlaces);
+      setPatterns(fallbackPatterns);
+      setSettings(fallbackSettings);
+
+      if (fallbackPlaces && fallbackPlaces.length > 0) {
+        setContext((prev) => {
+          const exists = fallbackPlaces.some((p) => p.id === prev.currentPlaceId);
+          return exists ? prev : { ...prev, currentPlaceId: fallbackPlaces[0].id };
+        });
+      }
+    } finally {
+      setIsLoadingData(false);
+    }
+  }, []);
+
+  // Sync state whenever currentUser changes
+  useEffect(() => {
+    let isCancelled = false;
+    const fetchUser = async () => {
+      if (currentUser?.id && !isCancelled) {
+        await loadUserData(currentUser.id);
+      }
+    };
+    fetchUser();
+    return () => {
+      isCancelled = true;
+    };
+  }, [currentUser?.id, loadUserData]);
+
+  // Handle successful login
+  const handleLoginSuccess = (user: UserProfile) => {
+    setCurrentUser(user);
+    loadUserData(user.id);
+    setActiveTab('reminders');
+  };
+
+  // Automatic time-based reminder evaluator (runs on clock tick and when tab regains focus)
+  const checkScheduledReminders = useCallback(() => {
+    const {
+      reminders: curReminders,
+      context: curContext,
+      places: curPlaces,
+      settings: curSettings,
+      userId: curUserId,
+    } = triggerStateRef.current;
+
+    if (!curReminders || curReminders.length === 0) return;
+
+    const now = new Date();
+    const timeReminders = curReminders.filter(
+      (r) => r.status === 'pending' && r.trigger_type === 'time' && Boolean(r.trigger_config?.scheduled_at)
+    );
+    if (timeReminders.length === 0) return;
+
+    const alerts = triggerEngine.evaluateTriggers(
+      timeReminders,
+      curContext,
+      curPlaces,
+      curSettings,
+      now
+    );
+
+    for (const alert of alerts) {
+      const scheduledKey = `${alert.reminder.id}::${alert.reminder.trigger_config.scheduled_at || ''}`;
+      if (firedOccurrencesRef.current.has(scheduledKey)) continue;
+      firedOccurrencesRef.current.add(scheduledKey);
+      storageService.saveFiredOccurrences(
+        Array.from(firedOccurrencesRef.current),
+        curUserId
+      );
+
+      // Show in-app toast alert
+      setActiveAlert(alert);
+
+      // Play sound & send browser notification (unless non-urgent during quiet hours)
+      if (!alert.shouldBatch) {
+        if (curSettings.sound_enabled) {
+          audioService.playAlertChime();
+        }
+        triggerEngine.sendBrowserNotification(
+          alert.isUrgent ? '🚨 Urgent Reminder' : '⏰ Smart Reminder',
+          `${alert.reminder.parsed_action} (${alert.reason})`,
+          scheduledKey
+        );
+      }
+
+      // Persist delivered or reschedule if repeating
+      const rule = alert.reminder.trigger_config.recurrence_rule;
+      const scheduledAt = alert.reminder.trigger_config.scheduled_at;
+      let updatedReminder: ReminderItem;
+
+      if (rule && scheduledAt) {
+        const nextDate = triggerEngine.getNextOccurrence(scheduledAt, rule, now);
+        if (nextDate) {
+          updatedReminder = {
+            ...alert.reminder,
+            status: 'pending',
+            delivered_at: now.toISOString(),
+            updated_at: now.toISOString(),
+            trigger_config: {
+              ...alert.reminder.trigger_config,
+              scheduled_at: nextDate.toISOString(),
+              time_label: formatScheduledLabel(nextDate, rule),
+            },
+          };
+        } else {
+          updatedReminder = {
+            ...alert.reminder,
+            status: 'delivered',
+            delivered_at: now.toISOString(),
+            updated_at: now.toISOString(),
+          };
+        }
+      } else {
+        updatedReminder = {
+          ...alert.reminder,
+          status: 'delivered',
+          delivered_at: now.toISOString(),
+          updated_at: now.toISOString(),
+        };
+      }
+
+      setReminders((prev) =>
+        prev.map((r) => (r.id === updatedReminder.id ? updatedReminder : r))
+      );
+      void apiService.updateReminder(updatedReminder);
+    }
+  }, []);
 
   useEffect(() => {
-    storageService.savePlaces(places);
-  }, [places]);
+    if (!currentUser) return;
+    checkScheduledReminders();
+  }, [currentTime, currentUser, checkScheduledReminders]);
 
   useEffect(() => {
-    storageService.savePatterns(patterns);
-  }, [patterns]);
+    if (typeof document === 'undefined') return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        setCurrentTime(new Date());
+        checkScheduledReminders();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [checkScheduledReminders]);
 
-  useEffect(() => {
-    storageService.saveSettings(settings);
-  }, [settings]);
+  // Handle Logout
+  const handleLogout = () => {
+    apiService.logout();
+    firedOccurrencesRef.current.clear();
+    setCurrentUser(null);
+    setReminders([]);
+    setPlaces([]);
+    setPatterns([]);
+  };
 
-  useEffect(() => {
-    storageService.saveContext(context);
-  }, [context]);
+  // Handle Switch User
+  const handleSwitchUser = () => {
+    handleLogout();
+  };
 
   // Proactive suggestion candidate
   const activeSuggestions = useMemo(() => {
@@ -77,7 +347,7 @@ export function App() {
   }, [reminders]);
 
   // Add a reminder from low-friction capture bar
-  const handleAddReminder = (data: {
+  const handleAddReminder = async (data: {
     raw_text: string;
     parsed_action: string;
     category: ReminderCategory;
@@ -85,9 +355,9 @@ export function App() {
     trigger_config: Record<string, any>;
     priority: PriorityLevel;
   }) => {
-    const newItem: ReminderItem = {
+    const newItemData: Partial<ReminderItem> = {
       id: `rem-${Date.now()}`,
-      user_id: 'user-default',
+      user_id: currentUser?.id || 'usr_syed_arshad',
       raw_text: data.raw_text,
       parsed_action: data.parsed_action,
       category: data.category,
@@ -96,67 +366,136 @@ export function App() {
       priority: data.priority,
       status: 'pending',
       source: 'user_manual',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
     };
 
-    setReminders((prev) => [newItem, ...prev]);
+    // Optimistically update UI
+    const createdItem = await apiService.createReminder(newItemData);
+    setReminders((prev) => [createdItem, ...prev]);
+
     if (settings.sound_enabled) {
       audioService.playCompleteChime();
     }
+    showToast(`Saved "${createdItem.parsed_action}"`);
   };
 
-  // Toggle completion status
-  const handleToggleComplete = (id: string) => {
-    setReminders((prev) =>
-      prev.map((r) => {
-        if (r.id !== id) return r;
-        const willBeComplete = r.status !== 'completed';
-        if (willBeComplete && settings.sound_enabled) {
-          audioService.playCompleteChime();
-        }
-        return {
-          ...r,
-          status: willBeComplete ? 'completed' : 'pending',
-          completed_at: willBeComplete ? new Date().toISOString() : undefined,
+  // Toggle completion status (with Undo)
+  const handleToggleComplete = async (id: string) => {
+    const target = reminders.find((r) => r.id === id);
+    if (!target) return;
+
+    const willBeComplete = target.status !== 'completed';
+    const updated: ReminderItem = {
+      ...target,
+      status: willBeComplete ? 'completed' : 'pending',
+      completed_at: willBeComplete ? new Date().toISOString() : undefined,
+      updated_at: new Date().toISOString(),
+    };
+
+    setReminders((prev) => prev.map((r) => (r.id === id ? updated : r)));
+
+    if (willBeComplete && settings.sound_enabled) {
+      audioService.playCompleteChime();
+    }
+
+    await apiService.updateReminder(updated);
+
+    if (willBeComplete) {
+      showToast(`Completed "${target.parsed_action}"`, () => {
+        const reverted: ReminderItem = {
+          ...target,
+          status: 'pending',
+          completed_at: undefined,
           updated_at: new Date().toISOString(),
         };
-      })
-    );
+        setReminders((prev) => prev.map((r) => (r.id === id ? reverted : r)));
+        void apiService.updateReminder(reverted);
+      });
+    }
   };
 
-  // Delete reminder
-  const handleDeleteItem = (id: string) => {
+  // Snooze an active alert by N minutes
+  const handleSnoozeAlert = async (id: string, minutes: number) => {
+    const target = reminders.find((r) => r.id === id);
+    setActiveAlert(null);
+    if (!target) return;
+
+    const snoozedDate = new Date(Date.now() + minutes * 60000);
+    const updated: ReminderItem = {
+      ...target,
+      trigger_type: 'time',
+      status: 'pending',
+      updated_at: new Date().toISOString(),
+      trigger_config: {
+        ...target.trigger_config,
+        scheduled_at: snoozedDate.toISOString(),
+        time_label: formatScheduledLabel(snoozedDate, target.trigger_config.recurrence_rule),
+      },
+    };
+
+    setReminders((prev) => prev.map((r) => (r.id === id ? updated : r)));
+    await apiService.updateReminder(updated);
+    showToast(`Snoozed "${target.parsed_action}" for ${minutes} min`);
+  };
+
+  // Delete reminder (with Undo)
+  const handleDeleteItem = async (id: string) => {
+    const target = reminders.find((r) => r.id === id);
     setReminders((prev) => prev.filter((r) => r.id !== id));
+    if (activeAlert?.reminder.id === id) {
+      setActiveAlert(null);
+    }
+    if (editingReminder?.id === id) {
+      setEditingReminder(null);
+    }
+    await apiService.deleteReminder(id);
+
+    if (target) {
+      showToast(`Deleted "${target.parsed_action}"`, () => {
+        void apiService.createReminder(target).then((restored) => {
+          setReminders((prev) => [restored, ...prev]);
+        });
+      });
+    }
   };
 
   // Save edited reminder
-  const handleSaveEditedReminder = (updated: ReminderItem) => {
+  const handleSaveEditedReminder = async (updated: ReminderItem) => {
     setReminders((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    await apiService.updateReminder(updated);
+    showToast(`Updated "${updated.parsed_action}"`);
   };
 
   // Clear all completed reminders
-  const handleClearCompleted = () => {
+  const handleClearCompleted = async () => {
     setReminders((prev) => prev.filter((r) => r.status !== 'completed'));
+    await apiService.clearCompleted();
   };
 
   // Accept proactive suggestion
-  const handleAcceptSuggestion = (pattern: UserSummaryPattern) => {
+  const handleAcceptSuggestion = async (pattern: UserSummaryPattern) => {
     const { newReminder, allPatterns } = habitEngine.handleAcceptSuggestion(
       pattern,
       patterns
     );
+    const itemWithUser = { ...newReminder, user_id: currentUser?.id || 'usr_syed_arshad' };
     setPatterns(allPatterns);
-    setReminders((prev) => [newReminder, ...prev]);
+    setReminders((prev) => [itemWithUser, ...prev]);
+
+    await Promise.all([
+      apiService.createReminder(itemWithUser),
+      apiService.savePattern(pattern),
+    ]);
+
     if (settings.sound_enabled) {
       audioService.playCompleteChime();
     }
   };
 
   // Dismiss proactive suggestion
-  const handleDismissSuggestion = (pattern: UserSummaryPattern) => {
+  const handleDismissSuggestion = async (pattern: UserSummaryPattern) => {
     const { allPatterns } = habitEngine.handleDismissSuggestion(pattern, patterns);
     setPatterns(allPatterns);
+    await apiService.savePattern(pattern);
   };
 
   // Simulate leaving current geofence
@@ -186,7 +525,7 @@ export function App() {
       setActiveAlert({
         reminder: {
           id: 'mock-none',
-          user_id: 'user-default',
+          user_id: currentUser?.id || 'usr_syed_arshad',
           raw_text: '',
           parsed_action: `Left ${currentPlace?.name || 'Home'}. All clear!`,
           category: 'task',
@@ -231,86 +570,160 @@ export function App() {
   };
 
   // Run Habit Analysis
-  const handleTriggerAnalysis = () => {
+  const handleTriggerAnalysis = async () => {
     audioService.triggerHaptic('medium');
-    const analyzed = habitEngine.analyzeHabitPatterns(reminders, patterns);
-    setPatterns(analyzed);
+    const backendPatterns = await apiService.triggerAnalysis();
+    if (backendPatterns && backendPatterns.length > 0) {
+      setPatterns(backendPatterns);
+    } else {
+      const analyzed = habitEngine.analyzeHabitPatterns(reminders, patterns);
+      setPatterns(analyzed);
+    }
   };
 
   // Add custom geofenced place
-  const handleAddPlace = (newPlace: Place) => {
-    setPlaces((prev) => [...prev, newPlace]);
+  const handleAddPlace = async (newPlace: Place) => {
+    const saved = await apiService.addPlace(newPlace);
+    setPlaces((prev) => [...prev, saved]);
   };
 
   // Delete geofenced place
-  const handleDeletePlace = (placeId: string) => {
+  const handleDeletePlace = async (placeId: string) => {
     setPlaces((prev) => prev.filter((p) => p.id !== placeId));
+    await apiService.deletePlace(placeId);
   };
 
-  // Refresh all state after backup import
+  // Refresh all state from backup import
   const handleDataImported = () => {
-    setReminders(storageService.getReminders());
-    setPlaces(storageService.getPlaces());
-    setPatterns(storageService.getPatterns());
-    setSettings(storageService.getSettings());
-    setContext(storageService.getContext());
+    if (currentUser?.id) {
+      loadUserData(currentUser.id);
+    }
   };
 
   // Reset demo data
-  const handleResetData = () => {
-    storageService.resetToDefault();
-    handleDataImported();
+  const handleResetData = async () => {
+    firedOccurrencesRef.current.clear();
+    await apiService.resetDemoData();
+    if (currentUser?.id) {
+      await loadUserData(currentUser.id);
+    }
   };
 
   // Cycle viewMode: frame -> mobile -> expanded -> frame
   const handleCycleViewMode = () => {
     setViewMode((prev) => {
-      if (prev === 'frame') return 'mobile';
-      if (prev === 'mobile') return 'expanded';
-      return 'frame';
+      const next = prev === 'frame' ? 'mobile' : prev === 'mobile' ? 'expanded' : 'frame';
+      try {
+        localStorage.setItem('soft_day_view_mode', next);
+      } catch {
+        // Ignore storage error
+      }
+      return next;
     });
   };
 
+  // IF NOT AUTHENTICATED: Show the state-of-the-art Login / Register Page
+  if (!currentUser) {
+    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+  }
+
   return (
     <div className={`app-viewport-wrapper mode-${viewMode}`}>
-      <div className={`device-frame view-${viewMode}`}>
-        {/* Dynamic Island / Status Bar (shown in frame mode) */}
-        {viewMode === 'frame' && (
-          <div className="phone-island-bar">
-            <span>9:41</span>
-            <div className={`dynamic-island ${activeAlert ? 'alerting' : ''}`}>
-              <span className="island-camera-lens" />
-              {activeAlert && (
-                <span style={{ fontSize: '11px', color: '#c084fc', fontWeight: 600 }}>
-                  Alert Active
-                </span>
+      <div className={`expanded-layout-wrapper ${viewMode === 'expanded' ? 'is-expanded' : ''}`}>
+        <div className={`device-frame view-${viewMode}`}>
+          {/* Dynamic Island / Status Bar (shown in frame mode) */}
+          {viewMode === 'frame' && (
+            <div className="phone-island-bar">
+              <span>9:41</span>
+              <div className={`dynamic-island ${activeAlert ? 'alerting' : ''}`}>
+                <span className="island-camera-lens" />
+                {activeAlert && (
+                  <span style={{ fontSize: '11px', color: '#c084fc', fontWeight: 600 }}>
+                    Alert Active
+                  </span>
+                )}
+              </div>
+              <span>5G • 100%</span>
+            </div>
+          )}
+
+          {/* Live Backend Connection Status & Partition User ID Bar */}
+          <BackendStatusBar
+            user={currentUser}
+            onRefreshData={() => loadUserData(currentUser.id)}
+          />
+
+          {/* System Alert Toast (Simulated / Scheduled Push Notification) */}
+          <NotificationToast
+            alert={activeAlert}
+            onDismiss={() => setActiveAlert(null)}
+            onComplete={handleToggleComplete}
+            onSnooze={handleSnoozeAlert}
+          />
+
+          {/* Success / Undo Action Toast */}
+          {feedbackToast && (
+            <div className="feedback-undo-toast" role="status" aria-live="polite">
+              <span>{feedbackToast.message}</span>
+              {feedbackToast.onUndo && (
+                <button
+                  type="button"
+                  className="feedback-undo-btn"
+                  onClick={() => {
+                    feedbackToast.onUndo?.();
+                    setFeedbackToast(null);
+                  }}
+                >
+                  {feedbackToast.undoLabel || 'Undo'}
+                </button>
               )}
             </div>
-            <span>5G • 100%</span>
-          </div>
-        )}
+          )}
 
-        {/* System Alert Toast (Simulated Push Notification) */}
-        <NotificationToast
-          alert={activeAlert}
-          onDismiss={() => setActiveAlert(null)}
-          onComplete={handleToggleComplete}
-        />
-
-        {/* Sticky Header */}
-        <Header
-          onOpenHabits={() => setIsHabitsOpen(true)}
-          onOpenSettings={() => setIsSettingsOpen(true)}
-          viewMode={viewMode}
-          onCycleViewMode={handleCycleViewMode}
-          unreadAlertCount={activeAlert ? 1 : 0}
-        />
+          {/* Sticky Header with User Profile & View Toggles */}
+          <Header
+            user={currentUser}
+            currentTime={currentTime}
+            onOpenAccount={() => setIsAccountOpen(true)}
+            onOpenHabits={() => setIsHabitsOpen(true)}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            viewMode={viewMode}
+            onCycleViewMode={handleCycleViewMode}
+            unreadAlertCount={activeAlert ? 1 : 0}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+          />
 
         {/* Scrollable Content Container */}
         <main className="app-scroll-content">
-          {/* TAB 1: REMINDERS LIST VIEW */}
-          {activeTab === 'reminders' && (
+          {isLoadingData && (
+            <div className="loading-sync-banner" role="status">
+              Syncing your reminders...
+            </div>
+          )}
+          {/* TAB 0: SOFT / DAY HOME DASHBOARD */}
+          {activeTab === 'home' && (
+            <SoftDayDashboard
+              reminders={reminders}
+              settings={settings}
+              onToggleComplete={handleToggleComplete}
+              onDeleteItem={handleDeleteItem}
+              onEditItem={(item) => setEditingReminder(item)}
+              onAddReminder={handleAddReminder}
+              onUpdateSettings={(updated) => {
+                setSettings(updated);
+                apiService.saveSettings(updated);
+              }}
+              onNavigateToTasks={() => setActiveTab('tasks')}
+            />
+          )}
+
+          {/* TAB 1: TASKS & REMINDERS VIEW */}
+          {(activeTab === 'tasks' || activeTab === 'reminders' || activeTab === 'capture') && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Low-Friction Quick Capture Bar */}
+              <CaptureBar places={places} onAddReminder={handleAddReminder} />
+
               {/* Proactive Habit Suggestion Card (if candidate available) */}
               {topSuggestion && (
                 <ProactiveCard
@@ -323,6 +736,7 @@ export function App() {
               {/* Morning Departure Briefing Card */}
               {showMorningBrief && (
                 <MorningBriefCard
+                  userName={currentUser.name}
                   reminders={reminders}
                   onCompleteItem={handleToggleComplete}
                   onDismissBrief={() => setShowMorningBrief(false)}
@@ -332,6 +746,7 @@ export function App() {
               {/* Reminders List with Search, Filter Chips, Edit */}
               <RemindersList
                 reminders={reminders}
+                currentTime={currentTime}
                 onToggleComplete={handleToggleComplete}
                 onDeleteItem={handleDeleteItem}
                 onEditItem={(item) => setEditingReminder(item)}
@@ -340,92 +755,34 @@ export function App() {
             </div>
           )}
 
-          {/* TAB 2: QUICK CAPTURE VIEW */}
-          {activeTab === 'capture' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div className="section-header" style={{ marginBottom: '4px' }}>
+          {/* TAB 2: STATS, HABIT AI & CONTEXT RADAR VIEW */}
+          {(activeTab === 'stats' || activeTab === 'radar' || activeTab === 'habits') && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+              <ContextRadarView
+                context={context}
+                places={places}
+                settings={settings}
+                reminders={reminders}
+                onUpdateContext={(updates) => setContext((prev) => ({ ...prev, ...updates }))}
+                onSimulateGeofenceExit={handleSimulateGeofenceExit}
+                onSimulateGeofenceEntry={handleSimulateGeofenceEntry}
+              />
+
+              <div className="section-header" style={{ marginTop: '10px', marginBottom: '4px' }}>
                 <div>
-                  <h2 className="section-title">Quick Capture</h2>
+                  <h2 className="section-title">Personal Habit Insights</h2>
                   <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    Type or speak naturally — AI extracts action, place & time
-                  </p>
-                </div>
-              </div>
-
-              {/* Low-Friction Capture Box */}
-              <CaptureBar places={places} onAddReminder={handleAddReminder} />
-
-              {/* Recent Pending Reminders */}
-              <div style={{ marginTop: '12px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '8px' }}>
-                  Recently Added ({reminders.slice(0, 3).length})
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {reminders.slice(0, 3).map((r) => (
-                    <div key={r.id} className="reminder-card" style={{ padding: '10px 12px' }}>
-                      <div className="reminder-content">
-                        <div className="reminder-action-text" style={{ fontSize: '13px' }}>
-                          {r.parsed_action}
-                        </div>
-                        <div className="reminder-meta-row">
-                          <span className="trigger-badge location" style={{ fontSize: '10px' }}>
-                            {r.trigger_config.time_label || r.trigger_type}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 3: CONTEXT RADAR VIEW */}
-          {activeTab === 'radar' && (
-            <ContextRadarView
-              context={context}
-              places={places}
-              settings={settings}
-              reminders={reminders}
-              onUpdateContext={(updates) => setContext((prev) => ({ ...prev, ...updates }))}
-              onSimulateGeofenceExit={handleSimulateGeofenceExit}
-              onSimulateGeofenceEntry={handleSimulateGeofenceEntry}
-            />
-          )}
-
-          {/* TAB 4: HABIT AI VIEW */}
-          {activeTab === 'habits' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div className="section-header" style={{ marginBottom: '4px' }}>
-                <div>
-                  <h2 className="section-title">Personal Habit Profile</h2>
-                  <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    Ongoing AI routine learning & proactive forgetfulness patterns
+                    Proactive routine learning patterns for {currentUser?.name || 'User'}
                   </p>
                 </div>
                 <button
                   type="button"
                   className="context-pill"
-                  style={{ fontSize: '11px', background: 'rgba(99, 102, 241, 0.15)', color: '#818cf8', borderColor: 'rgba(99, 102, 241, 0.4)' }}
+                  style={{ fontSize: '11px' }}
                   onClick={handleTriggerAnalysis}
                 >
                   <span>Re-analyze</span>
                 </button>
-              </div>
-
-              {/* Privacy Badge */}
-              <div
-                style={{
-                  background: 'rgba(168, 85, 247, 0.08)',
-                  border: '1px solid rgba(168, 85, 247, 0.2)',
-                  borderRadius: 'var(--radius-md)',
-                  padding: '12px',
-                  fontSize: '12px',
-                  color: '#e2e8f0',
-                  lineHeight: 1.4,
-                }}
-              >
-                🔒 <strong>Privacy-First:</strong> Routines are evaluated on-device from your completed reminders.
               </div>
 
               {/* Discovered Patterns */}
@@ -435,10 +792,10 @@ export function App() {
                   return (
                     <div key={pattern.id} className={`habit-pattern-card ${pattern.status}`}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-                        <h4 style={{ fontSize: '13px', fontWeight: 600, color: '#fff' }}>
+                        <h4 style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
                           {pattern.pattern_title}
                         </h4>
-                        <span style={{ fontSize: '11px', color: '#c084fc', fontWeight: 600 }}>
+                        <span style={{ fontSize: '11px', color: 'var(--accent-terracotta)', fontWeight: 600 }}>
                           {confidencePercent}% confidence
                         </span>
                       </div>
@@ -447,7 +804,7 @@ export function App() {
                         {pattern.description}
                       </p>
 
-                      <div style={{ fontSize: '11px', background: 'rgba(255,255,255,0.03)', padding: '6px 8px', borderRadius: '6px', color: '#e2e8f0', marginBottom: '8px' }}>
+                      <div style={{ fontSize: '11px', background: 'rgba(189, 102, 78, 0.08)', padding: '6px 8px', borderRadius: '6px', color: 'var(--text-primary)', marginBottom: '8px' }}>
                         💡 <strong>Proposed Action:</strong> {pattern.proposed_action}
                       </div>
 
@@ -471,7 +828,7 @@ export function App() {
                 <div>
                   <h2 className="section-title">Settings & Geofences</h2>
                   <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    Quiet hours, delivery digest, audio chimes & saved places
+                    Quiet hours, delivery digest, audio chimes & saved places for {currentUser.name}
                   </p>
                 </div>
               </div>
@@ -489,7 +846,9 @@ export function App() {
                     checked={settings.quiet_hours_enabled}
                     onChange={(e) => {
                       audioService.triggerHaptic('light');
-                      setSettings({ ...settings, quiet_hours_enabled: e.target.checked });
+                      const updated = { ...settings, quiet_hours_enabled: e.target.checked };
+                      setSettings(updated);
+                      apiService.saveSettings(updated);
                     }}
                   />
                 </div>
@@ -503,7 +862,11 @@ export function App() {
                         className="setting-input"
                         style={{ width: '100%' }}
                         value={settings.quiet_hours_start}
-                        onChange={(e) => setSettings({ ...settings, quiet_hours_start: e.target.value })}
+                        onChange={(e) => {
+                          const updated = { ...settings, quiet_hours_start: e.target.value };
+                          setSettings(updated);
+                          apiService.saveSettings(updated);
+                        }}
                       />
                     </div>
                     <div>
@@ -513,7 +876,11 @@ export function App() {
                         className="setting-input"
                         style={{ width: '100%' }}
                         value={settings.quiet_hours_end}
-                        onChange={(e) => setSettings({ ...settings, quiet_hours_end: e.target.value })}
+                        onChange={(e) => {
+                          const updated = { ...settings, quiet_hours_end: e.target.value };
+                          setSettings(updated);
+                          apiService.saveSettings(updated);
+                        }}
                       />
                     </div>
                   </div>
@@ -529,7 +896,11 @@ export function App() {
                     type="time"
                     className="setting-input"
                     value={settings.morning_brief_time}
-                    onChange={(e) => setSettings({ ...settings, morning_brief_time: e.target.value })}
+                    onChange={(e) => {
+                      const updated = { ...settings, morning_brief_time: e.target.value };
+                      setSettings(updated);
+                      apiService.saveSettings(updated);
+                    }}
                   />
                 </div>
 
@@ -544,7 +915,9 @@ export function App() {
                     checked={settings.sound_enabled}
                     onChange={(e) => {
                       audioService.triggerHaptic('light');
-                      setSettings({ ...settings, sound_enabled: e.target.checked });
+                      const updated = { ...settings, sound_enabled: e.target.checked };
+                      setSettings(updated);
+                      apiService.saveSettings(updated);
                     }}
                   />
                 </div>
@@ -560,7 +933,9 @@ export function App() {
                     checked={settings.haptic_enabled !== false}
                     onChange={(e) => {
                       audioService.triggerHaptic('light');
-                      setSettings({ ...settings, haptic_enabled: e.target.checked });
+                      const updated = { ...settings, haptic_enabled: e.target.checked };
+                      setSettings(updated);
+                      apiService.saveSettings(updated);
                     }}
                   />
                 </div>
@@ -600,16 +975,26 @@ export function App() {
               </div>
 
               {/* Data Export / Reset */}
+              {clipboardFeedback && (
+                <div className="copied-toast" style={{ marginTop: '6px' }}>
+                  <span>{clipboardFeedback}</span>
+                </div>
+              )}
               <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
                 <button
                   type="button"
                   className="context-pill"
                   style={{ flex: 1, justifyContent: 'center', padding: '10px' }}
-                  onClick={() => {
+                  onClick={async () => {
                     audioService.triggerHaptic('light');
-                    const json = storageService.exportBackup();
-                    navigator.clipboard.writeText(json);
-                    alert('Data backup JSON copied to clipboard!');
+                    try {
+                      const json = storageService.exportBackup(currentUser.id);
+                      await navigator.clipboard.writeText(json);
+                      setClipboardFeedback('Data backup JSON copied to clipboard!');
+                    } catch {
+                      setClipboardFeedback('Clipboard access blocked. Use Settings → Backup to copy manually.');
+                    }
+                    setTimeout(() => setClipboardFeedback(null), 3500);
                   }}
                 >
                   Export Backup
@@ -620,7 +1005,7 @@ export function App() {
                   style={{ flex: 1, justifyContent: 'center', padding: '10px', color: '#fda4af', borderColor: 'rgba(244, 63, 94, 0.3)' }}
                   onClick={() => {
                     if (confirm('Reset demo data to initial defaults?')) {
-                      handleResetData();
+                      void handleResetData();
                     }
                   }}
                 >
@@ -651,6 +1036,33 @@ export function App() {
         />
       </div>
 
+      {/* Desktop Dashboard Side Widgets (Rendered when expanded) */}
+      {viewMode === 'expanded' && (
+        <div className="desktop-side-panel">
+          <DashboardSideWidgets
+            currentTime={currentTime}
+            reminders={reminders}
+            onQuickAddReminder={() => setActiveTab('tasks')}
+            onQuickAddHabit={() => setIsHabitsOpen(true)}
+            onQuickAddNotification={handleSimulateGeofenceExit}
+            onQuickViewCalendar={() => setActiveTab('home')}
+          />
+        </div>
+      )}
+    </div>
+
+      {/* User Account / Identity Modal */}
+      <UserAccountModal
+        isOpen={isAccountOpen}
+        onClose={() => setIsAccountOpen(false)}
+        user={currentUser}
+        reminders={reminders}
+        places={places}
+        patterns={patterns}
+        onLogout={handleLogout}
+        onSwitchUser={handleSwitchUser}
+      />
+
       {/* Edit Reminder Modal */}
       <EditReminderModal
         reminder={editingReminder}
@@ -673,9 +1085,13 @@ export function App() {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
+        userId={currentUser.id}
         settings={settings}
         places={places}
-        onUpdateSettings={setSettings}
+        onUpdateSettings={(updated) => {
+          setSettings(updated);
+          apiService.saveSettings(updated);
+        }}
         onResetData={handleResetData}
         onAddPlace={handleAddPlace}
         onDeletePlace={handleDeletePlace}

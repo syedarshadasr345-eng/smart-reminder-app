@@ -41,4 +41,35 @@ describe('TriggerEngine', () => {
     expect(brief?.batch_type).toBe('morning_brief');
     expect(brief?.reminder_ids.length).toBeGreaterThan(0);
   });
+
+  it('should trigger due time-based reminders and calculate next repeat occurrence', () => {
+    const dueTime = new Date('2026-12-07T14:00:00.000Z');
+    const now = new Date('2026-12-07T14:01:00.000Z');
+    const dueReminder = {
+      ...INITIAL_REMINDERS[1],
+      status: 'pending' as const,
+      trigger_type: 'time' as const,
+      trigger_config: {
+        scheduled_at: dueTime.toISOString(),
+        time_label: '2:00 PM',
+        recurrence_rule: 'FREQ=DAILY',
+      },
+    };
+
+    const alerts = triggerEngine.evaluateTriggers(
+      [dueReminder],
+      DEFAULT_CONTEXT,
+      DEFAULT_PLACES,
+      DEFAULT_SETTINGS,
+      now
+    );
+
+    expect(alerts.length).toBe(1);
+    expect(alerts[0].reason).toContain('Scheduled Time');
+
+    const next = triggerEngine.getNextOccurrence(dueTime.toISOString(), 'FREQ=DAILY', now);
+    expect(next).not.toBeNull();
+    expect(next!.getTime()).toBeGreaterThan(now.getTime());
+    expect(next!.getDate()).toBe(dueTime.getDate() + 1);
+  });
 });

@@ -6,6 +6,7 @@ export interface ParsedReminderResult {
   trigger_type: TriggerType;
   trigger_config: {
     scheduled_at?: string;
+    recurrence_rule?: string;
     time_label?: string;
     place_id?: string;
     place_name?: string;
@@ -109,13 +110,41 @@ export class ParserService {
         : `When arriving at ${matchedPlace.name}`;
     }
 
-    // 4. Time Trigger Detection (if location didn't match or time was also explicitly mentioned)
+    // 4. Time Trigger Detection (if location didn't match)
     if (triggerType === 'manual') {
       const timeResult = this.detectTimePhrase(lower);
       if (timeResult) {
         triggerType = 'time';
         triggerConfig.scheduled_at = timeResult.iso;
         triggerConfig.time_label = timeResult.label;
+      }
+    }
+
+    // 4b. Repeat Rule Detection
+    if (/\b(every day|daily)\b/i.test(lower)) {
+      triggerConfig.recurrence_rule = 'FREQ=DAILY';
+      if (triggerType === 'manual') {
+        const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        triggerType = 'time';
+        triggerConfig.scheduled_at = d.toISOString();
+        triggerConfig.time_label = 'Daily';
+      }
+    } else if (/\b(every week|weekly)\b/i.test(lower)) {
+      triggerConfig.recurrence_rule = 'FREQ=WEEKLY';
+      if (triggerType === 'manual') {
+        const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        triggerType = 'time';
+        triggerConfig.scheduled_at = d.toISOString();
+        triggerConfig.time_label = 'Weekly';
+      }
+    } else if (/\b(every month|monthly)\b/i.test(lower)) {
+      triggerConfig.recurrence_rule = 'FREQ=MONTHLY';
+      if (triggerType === 'manual') {
+        const d = new Date();
+        d.setMonth(d.getMonth() + 1);
+        triggerType = 'time';
+        triggerConfig.scheduled_at = d.toISOString();
+        triggerConfig.time_label = 'Monthly';
       }
     }
 
@@ -158,76 +187,87 @@ export class ParserService {
   private detectTimePhrase(lower: string): { iso: string; label: string } | null {
     const now = new Date();
 
-    // "tomorrow morning"
-    if (lower.includes('tomorrow morning')) {
-      const d = new Date(now);
-      d.setDate(d.getDate() + 1);
-      d.setHours(9, 0, 0, 0);
-      return { iso: d.toISOString(), label: 'Tomorrow, 9:00 AM' };
-    }
-
-    // "tomorrow afternoon"
-    if (lower.includes('tomorrow afternoon')) {
-      const d = new Date(now);
-      d.setDate(d.getDate() + 1);
-      d.setHours(14, 0, 0, 0);
-      return { iso: d.toISOString(), label: 'Tomorrow, 2:00 PM' };
-    }
-
-    // "tomorrow evening" / "tomorrow night"
-    if (lower.includes('tomorrow evening') || lower.includes('tomorrow night')) {
-      const d = new Date(now);
-      d.setDate(d.getDate() + 1);
-      d.setHours(19, 0, 0, 0);
-      return { iso: d.toISOString(), label: 'Tomorrow, 7:00 PM' };
-    }
-
-    // "tomorrow" without specific time -> default 9 AM
-    if (lower.includes('tomorrow')) {
-      const d = new Date(now);
-      d.setDate(d.getDate() + 1);
-      d.setHours(9, 0, 0, 0);
-      return { iso: d.toISOString(), label: 'Tomorrow, 9:00 AM' };
-    }
-
-    // "tonight"
-    if (lower.includes('tonight')) {
-      const d = new Date(now);
-      d.setHours(20, 0, 0, 0);
-      return { iso: d.toISOString(), label: 'Tonight, 8:00 PM' };
-    }
-
     // "in X hours" / "in X minutes"
-    const inHoursMatch = lower.match(/in\s+(\d+)\s+hours?/);
+    const inHoursMatch = lower.match(/\bin\s+(\d+)\s+hours?\b/);
     if (inHoursMatch) {
       const hours = parseInt(inHoursMatch[1], 10);
       const d = new Date(now.getTime() + hours * 3600000);
       return { iso: d.toISOString(), label: `In ${hours} hour${hours > 1 ? 's' : ''}` };
     }
 
-    const inMinsMatch = lower.match(/in\s+(\d+)\s+(?:minutes?|mins?)/);
+    const inMinsMatch = lower.match(/\bin\s+(\d+)\s+(?:minutes?|mins?)\b/);
     if (inMinsMatch) {
       const mins = parseInt(inMinsMatch[1], 10);
       const d = new Date(now.getTime() + mins * 60000);
       return { iso: d.toISOString(), label: `In ${mins} min` };
     }
 
-    // "at 5pm", "at 8:30 am"
-    const atTimeMatch = lower.match(/at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
-    if (atTimeMatch) {
-      let hours = parseInt(atTimeMatch[1], 10);
-      const minutes = atTimeMatch[2] ? parseInt(atTimeMatch[2], 10) : 0;
-      const meridiem = atTimeMatch[3];
-      if (meridiem === 'pm' && hours < 12) hours += 12;
-      if (meridiem === 'am' && hours === 12) hours = 0;
+    // Extract explicit clock time like "at 6pm", "6:30 pm", "6pm"
+    const clockMatch = lower.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\bat\s+(\d{1,2})(?::(\d{2}))?\b/);
+    let explicitHours: number | null = null;
+    let explicitMinutes = 0;
 
+    if (clockMatch) {
+      if (clockMatch[1]) {
+        let h = parseInt(clockMatch[1], 10);
+        const m = clockMatch[2] ? parseInt(clockMatch[2], 10) : 0;
+        const mer = clockMatch[3].toLowerCase();
+        if (mer === 'pm' && h < 12) h += 12;
+        if (mer === 'am' && h === 12) h = 0;
+        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+          explicitHours = h;
+          explicitMinutes = m;
+        }
+      } else if (clockMatch[4]) {
+        const h = parseInt(clockMatch[4], 10);
+        const m = clockMatch[5] ? parseInt(clockMatch[5], 10) : 0;
+        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+          explicitHours = h;
+          explicitMinutes = m;
+        }
+      }
+    }
+
+    // "tomorrow ..." (respects explicit clock time like "tomorrow 6pm"!)
+    if (lower.includes('tomorrow')) {
       const d = new Date(now);
-      d.setHours(hours, minutes, 0, 0);
-      if (d.getTime() < now.getTime()) {
-        d.setDate(d.getDate() + 1); // next day if time has passed
+      d.setDate(d.getDate() + 1);
+      if (explicitHours !== null) {
+        d.setHours(explicitHours, explicitMinutes, 0, 0);
+      } else if (lower.includes('tomorrow afternoon')) {
+        d.setHours(14, 0, 0, 0);
+      } else if (lower.includes('tomorrow evening') || lower.includes('tomorrow night')) {
+        d.setHours(19, 0, 0, 0);
+      } else {
+        d.setHours(9, 0, 0, 0);
       }
       const labelTime = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      return { iso: d.toISOString(), label: `Today, ${labelTime}` };
+      return { iso: d.toISOString(), label: `Tomorrow, ${labelTime}` };
+    }
+
+    // "tonight"
+    if (lower.includes('tonight')) {
+      const d = new Date(now);
+      if (explicitHours !== null) {
+        d.setHours(explicitHours < 12 ? explicitHours + 12 : explicitHours, explicitMinutes, 0, 0);
+      } else {
+        d.setHours(20, 0, 0, 0);
+      }
+      const labelTime = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      return { iso: d.toISOString(), label: `Tonight, ${labelTime}` };
+    }
+
+    // Explicit time without day keyword ("at 5pm", "6:30pm")
+    if (explicitHours !== null) {
+      const d = new Date(now);
+      d.setHours(explicitHours, explicitMinutes, 0, 0);
+      let dayPrefix = 'Today';
+      if (d.getTime() < now.getTime()) {
+        d.setDate(d.getDate() + 1);
+        dayPrefix = 'Tomorrow';
+      }
+      const labelTime = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      return { iso: d.toISOString(), label: `${dayPrefix}, ${labelTime}` };
     }
 
     // "next monday"

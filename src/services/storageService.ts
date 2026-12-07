@@ -7,6 +7,7 @@ const STORAGE_KEYS = {
   SETTINGS: 'smart_reminders_settings',
   BATCHES: 'smart_reminders_batches',
   CONTEXT: 'smart_reminders_simulated_context',
+  FIRED_KEYS: 'smart_reminders_fired_occurrences',
 };
 
 export const DEFAULT_PLACES: Place[] = [
@@ -293,22 +294,41 @@ class StorageService {
     this.memStore[key] = value;
   }
 
-  private clearStore(): void {
-    this.memStore = {};
+  private removeStoreItem(key: string): void {
+    delete this.memStore[key];
     if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
       try {
-        localStorage.clear();
+        localStorage.removeItem(key);
       } catch {
         // Ignore
       }
     }
   }
 
-  getReminders(): ReminderItem[] {
-    const raw = this.getStoreItem(STORAGE_KEYS.REMINDERS);
+  private clearAppDataKeys(userId?: string): void {
+    const baseKeys = Object.values(STORAGE_KEYS);
+    for (const base of baseKeys) {
+      this.removeStoreItem(base);
+      if (userId) {
+        this.removeStoreItem(this.getKey(base, userId));
+      }
+    }
+  }
+
+  private getKey(baseKey: string, userId?: string): string {
+    return userId ? `${baseKey}_${userId}` : baseKey;
+  }
+
+  getReminders(userId?: string): ReminderItem[] {
+    const key = this.getKey(STORAGE_KEYS.REMINDERS, userId);
+    const raw = this.getStoreItem(key);
     if (!raw) {
-      this.saveReminders(INITIAL_REMINDERS);
-      return INITIAL_REMINDERS;
+      // If user is specific, filter INITIAL_REMINDERS by user_id or return user specific items
+      const userDefaults = userId
+        ? INITIAL_REMINDERS.map(r => ({ ...r, user_id: userId }))
+        : INITIAL_REMINDERS;
+      this.saveReminders(userDefaults, userId);
+      return userDefaults;
     }
     try {
       return JSON.parse(raw);
@@ -317,14 +337,16 @@ class StorageService {
     }
   }
 
-  saveReminders(items: ReminderItem[]): void {
-    this.setStoreItem(STORAGE_KEYS.REMINDERS, JSON.stringify(items));
+  saveReminders(items: ReminderItem[], userId?: string): void {
+    const key = this.getKey(STORAGE_KEYS.REMINDERS, userId);
+    this.setStoreItem(key, JSON.stringify(items));
   }
 
-  getPlaces(): Place[] {
-    const raw = this.getStoreItem(STORAGE_KEYS.PLACES);
+  getPlaces(userId?: string): Place[] {
+    const key = this.getKey(STORAGE_KEYS.PLACES, userId);
+    const raw = this.getStoreItem(key);
     if (!raw) {
-      this.savePlaces(DEFAULT_PLACES);
+      this.savePlaces(DEFAULT_PLACES, userId);
       return DEFAULT_PLACES;
     }
     try {
@@ -334,14 +356,16 @@ class StorageService {
     }
   }
 
-  savePlaces(places: Place[]): void {
-    this.setStoreItem(STORAGE_KEYS.PLACES, JSON.stringify(places));
+  savePlaces(places: Place[], userId?: string): void {
+    const key = this.getKey(STORAGE_KEYS.PLACES, userId);
+    this.setStoreItem(key, JSON.stringify(places));
   }
 
-  getPatterns(): UserSummaryPattern[] {
-    const raw = this.getStoreItem(STORAGE_KEYS.PATTERNS);
+  getPatterns(userId?: string): UserSummaryPattern[] {
+    const key = this.getKey(STORAGE_KEYS.PATTERNS, userId);
+    const raw = this.getStoreItem(key);
     if (!raw) {
-      this.savePatterns(INITIAL_PATTERNS);
+      this.savePatterns(INITIAL_PATTERNS, userId);
       return INITIAL_PATTERNS;
     }
     try {
@@ -351,14 +375,16 @@ class StorageService {
     }
   }
 
-  savePatterns(patterns: UserSummaryPattern[]): void {
-    this.setStoreItem(STORAGE_KEYS.PATTERNS, JSON.stringify(patterns));
+  savePatterns(patterns: UserSummaryPattern[], userId?: string): void {
+    const key = this.getKey(STORAGE_KEYS.PATTERNS, userId);
+    this.setStoreItem(key, JSON.stringify(patterns));
   }
 
-  getSettings(): AppSettings {
-    const raw = this.getStoreItem(STORAGE_KEYS.SETTINGS);
+  getSettings(userId?: string): AppSettings {
+    const key = this.getKey(STORAGE_KEYS.SETTINGS, userId);
+    const raw = this.getStoreItem(key);
     if (!raw) {
-      this.saveSettings(DEFAULT_SETTINGS);
+      this.saveSettings(DEFAULT_SETTINGS, userId);
       return DEFAULT_SETTINGS;
     }
     try {
@@ -368,8 +394,9 @@ class StorageService {
     }
   }
 
-  saveSettings(settings: AppSettings): void {
-    this.setStoreItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+  saveSettings(settings: AppSettings, userId?: string): void {
+    const key = this.getKey(STORAGE_KEYS.SETTINGS, userId);
+    this.setStoreItem(key, JSON.stringify(settings));
   }
 
   getContext(): SimulatedContext {
@@ -399,61 +426,83 @@ class StorageService {
     }
   }
 
+  getFiredOccurrences(userId?: string): string[] {
+    const key = this.getKey(STORAGE_KEYS.FIRED_KEYS, userId);
+    const raw = this.getStoreItem(key);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveFiredOccurrences(keys: string[], userId?: string): void {
+    const key = this.getKey(STORAGE_KEYS.FIRED_KEYS, userId);
+    // Keep only the most recent 200 keys to prevent unbounded growth
+    this.setStoreItem(key, JSON.stringify(keys.slice(-200)));
+  }
+
   saveBatches(batches: NotificationBatch[]): void {
     this.setStoreItem(STORAGE_KEYS.BATCHES, JSON.stringify(batches));
   }
 
-  updateReminder(updated: ReminderItem): void {
-    const list = this.getReminders();
+  updateReminder(updated: ReminderItem, userId?: string): void {
+    const list = this.getReminders(userId);
     const index = list.findIndex((r) => r.id === updated.id);
     if (index !== -1) {
       list[index] = updated;
-      this.saveReminders(list);
+      this.saveReminders(list, userId);
     }
   }
 
-  addPlace(place: Place): void {
-    const places = this.getPlaces();
+  addPlace(place: Place, userId?: string): void {
+    const places = this.getPlaces(userId);
     places.push(place);
-    this.savePlaces(places);
+    this.savePlaces(places, userId);
   }
 
-  deletePlace(placeId: string): void {
-    const places = this.getPlaces().filter((p) => p.id !== placeId);
-    this.savePlaces(places);
+  deletePlace(placeId: string, userId?: string): void {
+    const places = this.getPlaces(userId).filter((p) => p.id !== placeId);
+    this.savePlaces(places, userId);
   }
 
-  exportBackup(): string {
+  exportBackup(userId?: string): string {
     const data = {
       version: 1,
       exported_at: new Date().toISOString(),
-      reminders: this.getReminders(),
-      places: this.getPlaces(),
-      patterns: this.getPatterns(),
-      settings: this.getSettings(),
+      reminders: this.getReminders(userId),
+      places: this.getPlaces(userId),
+      patterns: this.getPatterns(userId),
+      settings: this.getSettings(userId),
     };
     return JSON.stringify(data, null, 2);
   }
 
-  importBackup(jsonString: string): boolean {
+  importBackup(jsonString: string, userId?: string): boolean {
     try {
       const data = JSON.parse(jsonString);
-      if (Array.isArray(data.reminders)) this.saveReminders(data.reminders);
-      if (Array.isArray(data.places)) this.savePlaces(data.places);
-      if (Array.isArray(data.patterns)) this.savePatterns(data.patterns);
-      if (data.settings && typeof data.settings === 'object') this.saveSettings(data.settings);
+      if (!data || typeof data !== 'object') return false;
+      if (Array.isArray(data.reminders)) this.saveReminders(data.reminders, userId);
+      if (Array.isArray(data.places)) this.savePlaces(data.places, userId);
+      if (Array.isArray(data.patterns)) this.savePatterns(data.patterns, userId);
+      if (data.settings && typeof data.settings === 'object') this.saveSettings(data.settings, userId);
       return true;
     } catch {
       return false;
     }
   }
 
-  resetToDefault(): void {
-    this.clearStore();
-    this.saveReminders(INITIAL_REMINDERS);
-    this.savePlaces(DEFAULT_PLACES);
-    this.savePatterns(INITIAL_PATTERNS);
-    this.saveSettings(DEFAULT_SETTINGS);
+  resetToDefault(userId?: string): void {
+    this.clearAppDataKeys(userId);
+    const defaultReminders = userId
+      ? INITIAL_REMINDERS.map((r) => ({ ...r, user_id: userId }))
+      : INITIAL_REMINDERS;
+    this.saveReminders(defaultReminders, userId);
+    this.savePlaces(DEFAULT_PLACES, userId);
+    this.savePatterns(INITIAL_PATTERNS, userId);
+    this.saveSettings(DEFAULT_SETTINGS, userId);
     this.saveContext(DEFAULT_CONTEXT);
   }
 }
