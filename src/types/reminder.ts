@@ -1,0 +1,61 @@
+export type RepeatRule = 'none' | 'daily' | 'weekly';
+
+export type ReminderCategory = 'medicine' | 'meal' | 'keys' | 'other';
+
+export type ReminderStatus = 'pending' | 'snoozed' | 'done';
+
+export type TextSize = 'normal' | 'large' | 'xlarge';
+
+export type AppTab = 'today' | 'all' | 'log' | 'settings';
+
+export interface Reminder {
+  id: string;
+  title: string;
+  dueAt: string; // ISO 8601 timestamp
+  repeat: RepeatRule;
+  category: ReminderCategory;
+  whyNote?: string;
+  status: ReminderStatus;
+  snoozedUntil?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastDoneAt?: string;
+}
+
+export interface NewReminderInput {
+  title: string;
+  dueAt: string;
+  repeat?: RepeatRule;
+  category?: ReminderCategory;
+  whyNote?: string;
+  status?: ReminderStatus;
+}
+
+export interface CompletionLogEntry {
+  id: string;
+  reminderId: string;
+  title: string;
+  category: ReminderCategory;
+  whyNote?: string;
+  completedAt: string; // ISO 8601 timestamp
+  action: 'done' | 'not_done';
+}
+
+export interface AppSettings {
+  quietHoursEnabled: boolean;
+  quietStart: string; // HH:mm
+  quietEnd: string;   // HH:mm
+  defaultSnoozeMinutes: number;
+  soundEnabled: boolean;
+  voiceEnabled: boolean;
+  textSize: TextSize;
+  darkMode: boolean;
+}
+
+export interface StorageExportPayload {
+  version: number;
+  exportedAt: string;
+  reminders: Reminder[];
+  log: CompletionLogEntry[];
+  settings: AppSettings;
+}
