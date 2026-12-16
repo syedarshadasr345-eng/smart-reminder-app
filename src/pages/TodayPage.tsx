@@ -5,6 +5,10 @@ import type { Reminder, ReminderCategory } from '../types/reminder';
 
 interface TodayPageProps {
   reminders: Reminder[];
+  snoozeMinutes: number;
+  onDone: (reminder: Reminder) => void;
+  onSnooze: (reminder: Reminder) => void;
+  onNotDone: (reminder: Reminder) => void;
   onEdit: (reminder: Reminder) => void;
   onRequestDelete: (reminder: Reminder) => void;
   onOpenAdd: () => void;
@@ -31,6 +35,10 @@ function startOfLocalDay(date: Date, addDays = 0): number {
 
 export const TodayPage: React.FC<TodayPageProps> = ({
   reminders,
+  snoozeMinutes,
+  onDone,
+  onSnooze,
+  onNotDone,
   onEdit,
   onRequestDelete,
   onOpenAdd,
@@ -145,18 +153,27 @@ export const TodayPage: React.FC<TodayPageProps> = ({
               <p className="hero-why-note">Why: {nextReminder.whyNote}</p>
             )}
 
-            <div className="respond-buttons-grid" aria-label="Reminder response actions">
-              <button type="button" className="respond-btn" disabled>
-                <span>Done</span>
-                <span className="coming-next-tag">Coming next</span>
+            <div className="respond-buttons-grid is-live" aria-label="Reminder response actions">
+              <button
+                type="button"
+                className="respond-btn respond-done"
+                onClick={() => onDone(nextReminder)}
+              >
+                Done
               </button>
-              <button type="button" className="respond-btn" disabled>
-                <span>Snooze</span>
-                <span className="coming-next-tag">Coming next</span>
+              <button
+                type="button"
+                className="respond-btn respond-snooze"
+                onClick={() => onSnooze(nextReminder)}
+              >
+                Snooze {snoozeMinutes}m
               </button>
-              <button type="button" className="respond-btn" disabled>
-                <span>Not done</span>
-                <span className="coming-next-tag">Coming next</span>
+              <button
+                type="button"
+                className="respond-btn respond-not-done"
+                onClick={() => onNotDone(nextReminder)}
+              >
+                Not done
               </button>
             </div>
           </article>

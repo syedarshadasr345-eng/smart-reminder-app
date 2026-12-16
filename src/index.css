@@ -121,7 +121,15 @@ button {
   background: none;
   padding: 0;
   min-height: var(--tap-min);
+  touch-action: manipulation;
   transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+input,
+select,
+textarea {
+  font-size: max(1rem, 16px);
+  touch-action: manipulation;
 }
 
 :focus-visible {
@@ -159,12 +167,13 @@ button {
   background-color: var(--bg-nav);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(10px);
+  padding-top: env(safe-area-inset-top);
 }
 
 .app-header-inner {
   max-width: 960px;
   margin: 0 auto;
-  padding: 12px 16px;
+  padding: 12px max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -217,7 +226,7 @@ button {
   width: 100%;
   max-width: 960px;
   margin: 0 auto;
-  padding: 20px 16px calc(108px + env(safe-area-inset-bottom));
+  padding: 20px max(16px, env(safe-area-inset-right)) calc(114px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -978,5 +987,218 @@ button {
   .ambiguous-row,
   .respond-buttons-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   Feature 3: Active Alert Banner, Missed Catch-up, Settings & Landscape
+   ========================================================================== */
+
+.alert-region {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sound-unlock-banner {
+  background-color: var(--warm-amber-soft);
+  border: 2px solid var(--warm-amber);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-weight: 600;
+}
+
+.nudge-alert-card {
+  background-color: var(--bg-card);
+  border: 3px solid var(--accent);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: 0 12px 32px rgba(181, 89, 63, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nudge-alert-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nudge-alert-title {
+  font-size: 1.4rem;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.waiting-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background-color: var(--warm-amber-soft);
+  color: var(--warm-amber);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.respond-buttons-grid.is-live {
+  gap: 12px;
+}
+
+.respond-buttons-grid.is-live .respond-btn {
+  min-height: 54px;
+  font-size: 0.96rem;
+  padding: 12px 10px;
+  border-width: 2px;
+}
+
+.respond-btn.respond-done {
+  background-color: var(--sage);
+  border-color: var(--sage);
+  color: #ffffff;
+}
+
+.respond-btn.respond-done:hover {
+  filter: brightness(0.94);
+}
+
+.respond-btn.respond-snooze {
+  background-color: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.respond-btn.respond-snooze:hover {
+  background-color: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.respond-btn.respond-not-done {
+  background-color: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.respond-btn.respond-not-done:hover {
+  background-color: var(--bg-subtle-hover);
+}
+
+.missed-catchup-card {
+  background-color: var(--bg-card);
+  border: 2px solid var(--warm-amber);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--shadow-card);
+}
+
+.missed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.missed-item-row {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.missed-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.missed-item-title {
+  font-size: 1.05rem;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.missed-item-why {
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+}
+
+.missed-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* Settings Rows & Toggles */
+.settings-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.setting-row-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.setting-row-item:last-child {
+  border-bottom: none;
+}
+
+.toggle-pill {
+  min-width: 72px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  font-weight: 700;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.toggle-pill.is-on {
+  background-color: var(--sage);
+  border-color: var(--sage);
+  color: #ffffff;
+}
+
+.compact-select {
+  width: auto;
+  min-width: 112px;
+  flex-shrink: 0;
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .app-main {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+
+  .bottom-nav-btn {
+    min-height: 46px;
+  }
+
+  .fab-add-btn {
+    width: 52px;
+    height: 52px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
   }
 }

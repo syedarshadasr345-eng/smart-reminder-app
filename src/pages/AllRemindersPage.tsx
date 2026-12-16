@@ -80,6 +80,8 @@ export const AllRemindersPage: React.FC<AllRemindersPageProps> = ({
             <input
               id="all-search-input"
               type="search"
+              inputMode="search"
+              autoComplete="off"
               className="text-input search-input"
               placeholder="Search reminders or notes..."
               value={searchText}

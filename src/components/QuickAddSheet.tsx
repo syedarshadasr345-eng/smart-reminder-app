@@ -96,9 +96,26 @@ const QuickAddForm: React.FC<QuickAddFormProps> = ({
   const [categoryTouched, setCategoryTouched] = useState(isEditing);
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [viewportMaxHeight, setViewportMaxHeight] = useState<number | null>(null);
 
   const sheetRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Keep bottom sheet & Save button visible when mobile on-screen keyboard opens
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const updateHeight = () => {
+      setViewportMaxHeight(Math.max(280, Math.round(vv.height - 16)));
+    };
+    updateHeight();
+    vv.addEventListener('resize', updateHeight);
+    vv.addEventListener('scroll', updateHeight);
+    return () => {
+      vv.removeEventListener('resize', updateHeight);
+      vv.removeEventListener('scroll', updateHeight);
+    };
+  }, []);
 
   // Small debounce on live parsing preview while typing
   useEffect(() => {
@@ -329,6 +346,7 @@ const QuickAddForm: React.FC<QuickAddFormProps> = ({
       <div
         ref={sheetRef}
         className="bottom-sheet"
+        style={viewportMaxHeight ? { maxHeight: `${viewportMaxHeight}px` } : undefined}
         role="dialog"
         aria-modal="true"
         aria-labelledby="quick-add-title"
@@ -371,6 +389,8 @@ const QuickAddForm: React.FC<QuickAddFormProps> = ({
             ref={inputRef}
             id="quick-add-input"
             type="text"
+            inputMode="text"
+            autoComplete="off"
             className="text-input-lg"
             maxLength={MAX_TITLE_LENGTH}
             placeholder="e.g. take tablet tomorrow 8pm"
@@ -553,6 +573,8 @@ const QuickAddForm: React.FC<QuickAddFormProps> = ({
                   <input
                     id="why-note-input"
                     type="text"
+                    inputMode="text"
+                    autoComplete="off"
                     className="text-input"
                     maxLength={MAX_WHY_NOTE_LENGTH}
                     placeholder="e.g. Take after breakfast"
