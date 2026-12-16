@@ -1,24 +1,218 @@
-import React from 'react';
-import type { Reminder } from '../types/reminder';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ReminderCard } from '../components/ReminderCard';
+import { formatCountdownText, formatDueSummary } from '../parser/timeParser';
+import type { Reminder, ReminderCategory } from '../types/reminder';
 
 interface TodayPageProps {
   reminders: Reminder[];
+  onEdit: (reminder: Reminder) => void;
+  onRequestDelete: (reminder: Reminder) => void;
+  onOpenAdd: () => void;
 }
 
-export const TodayPage: React.FC<TodayPageProps> = ({ reminders }) => {
-  const pending = reminders.filter((r) => r.status !== 'done');
+const CATEGORY_LABELS: Record<ReminderCategory, string> = {
+  medicine: 'Medicine',
+  meal: 'Meal',
+  keys: 'Keys & items',
+  other: 'Other',
+};
+
+function startOfLocalDay(date: Date, addDays = 0): number {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + addDays,
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+}
+
+export const TodayPage: React.FC<TodayPageProps> = ({
+  reminders,
+  onEdit,
+  onRequestDelete,
+  onOpenAdd,
+}) => {
+  const [now, setNow] = useState<Date>(() => new Date());
+
+  // Update countdown every 30 seconds
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNow(new Date());
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const pendingSorted = useMemo(() => {
+    return reminders
+      .filter((r) => r.status !== 'done')
+      .slice()
+      .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
+  }, [reminders]);
+
+  const { nextReminder, overdue, laterToday, tomorrow } = useMemo(() => {
+    const todayEnd = startOfLocalDay(now, 1);
+    const tomorrowEnd = startOfLocalDay(now, 2);
+
+    const relevant = pendingSorted.filter(
+      (r) => new Date(r.dueAt).getTime() < tomorrowEnd
+    );
+
+    const next = relevant[0] ?? pendingSorted[0] ?? null;
+    const rest = next ? relevant.filter((r) => r.id !== next.id) : [];
+
+    const overdueItems: Reminder[] = [];
+    const laterTodayItems: Reminder[] = [];
+    const tomorrowItems: Reminder[] = [];
+
+    const nowMs = now.getTime();
+    for (const item of rest) {
+      const dueMs = new Date(item.dueAt).getTime();
+      if (dueMs < nowMs) {
+        overdueItems.push(item);
+      } else if (dueMs < todayEnd) {
+        laterTodayItems.push(item);
+      } else if (dueMs < tomorrowEnd) {
+        tomorrowItems.push(item);
+      }
+    }
+
+    return {
+      nextReminder: next,
+      overdue: overdueItems,
+      laterToday: laterTodayItems,
+      tomorrow: tomorrowItems,
+    };
+  }, [pendingSorted, now]);
+
+  const nextDueDate = nextReminder ? new Date(nextReminder.dueAt) : null;
 
   return (
-    <section aria-labelledby="today-heading">
-      <div className="calm-card">
-        <span className="pill-badge">Today</span>
-        <h2 id="today-heading" className="section-heading">
-          {pending.length === 0 ? 'Nothing planned. Enjoy your day.' : `${pending.length} reminder(s) waiting`}
-        </h2>
-        <p className="muted-text">
-          All reminders are stored safely on this device. Next step: quick-add and reminder management.
-        </p>
+    <section aria-labelledby="today-heading" className="page-stack">
+      <div className="page-top-row">
+        <div>
+          <h2 id="today-heading" className="section-heading">
+            Today
+          </h2>
+          <p className="muted-text">Your next gentle reminder first</p>
+        </div>
+        <button
+          type="button"
+          className="primary-btn"
+          onClick={onOpenAdd}
+          aria-label="Add a new reminder"
+        >
+          + Add
+        </button>
       </div>
+
+      {!nextReminder ? (
+        <div className="calm-card empty-card">
+          <p className="empty-title">Nothing planned. Enjoy your day.</p>
+          <p className="muted-text">Tap + whenever you want to add a reminder.</p>
+        </div>
+      ) : (
+        <>
+          <article className="calm-card hero-next-card" aria-label="Next reminder">
+            <div className="reminder-item-top">
+              <div className="reminder-item-badges">
+                <span className="pill-badge">Next up</span>
+                <span className={`category-chip cat-${nextReminder.category}`}>
+                  {CATEGORY_LABELS[nextReminder.category]}
+                </span>
+                {nextReminder.repeat !== 'none' && (
+                  <span className="repeat-chip">
+                    {nextReminder.repeat === 'daily' ? 'Repeats daily' : 'Repeats weekly'}
+                  </span>
+                )}
+              </div>
+              {nextDueDate && (
+                <span className="countdown-pill">
+                  {formatCountdownText(nextDueDate, now)}
+                </span>
+              )}
+            </div>
+
+            <h3 className="hero-reminder-title">{nextReminder.title}</h3>
+
+            {nextDueDate && (
+              <p className="muted-text">{formatDueSummary(nextDueDate, now)}</p>
+            )}
+
+            {nextReminder.whyNote && (
+              <p className="hero-why-note">Why: {nextReminder.whyNote}</p>
+            )}
+
+            <div className="respond-buttons-grid" aria-label="Reminder response actions">
+              <button type="button" className="respond-btn" disabled>
+                <span>Done</span>
+                <span className="coming-next-tag">Coming next</span>
+              </button>
+              <button type="button" className="respond-btn" disabled>
+                <span>Snooze</span>
+                <span className="coming-next-tag">Coming next</span>
+              </button>
+              <button type="button" className="respond-btn" disabled>
+                <span>Not done</span>
+                <span className="coming-next-tag">Coming next</span>
+              </button>
+            </div>
+          </article>
+
+          {overdue.length > 0 && (
+            <div className="group-section">
+              <h3 className="group-heading">Overdue ({overdue.length})</h3>
+              <div className="reminder-list-stack">
+                {overdue.map((item) => (
+                  <ReminderCard
+                    key={item.id}
+                    reminder={item}
+                    now={now}
+                    onEdit={onEdit}
+                    onRequestDelete={onRequestDelete}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {laterToday.length > 0 && (
+            <div className="group-section">
+              <h3 className="group-heading">Later today ({laterToday.length})</h3>
+              <div className="reminder-list-stack">
+                {laterToday.map((item) => (
+                  <ReminderCard
+                    key={item.id}
+                    reminder={item}
+                    now={now}
+                    onEdit={onEdit}
+                    onRequestDelete={onRequestDelete}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tomorrow.length > 0 && (
+            <div className="group-section">
+              <h3 className="group-heading">Tomorrow ({tomorrow.length})</h3>
+              <div className="reminder-list-stack">
+                {tomorrow.map((item) => (
+                  <ReminderCard
+                    key={item.id}
+                    reminder={item}
+                    now={now}
+                    onEdit={onEdit}
+                    onRequestDelete={onRequestDelete}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 };
