@@ -1,11 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { OrientationClock } from '../components/OrientationClock';
 import { ReminderCard } from '../components/ReminderCard';
 import { formatCountdownText, formatDueSummary } from '../parser/timeParser';
-import type { Reminder, ReminderCategory } from '../types/reminder';
+import type {
+  ChecklistKind,
+  ClockStyle,
+  Reminder,
+  ReminderCategory,
+} from '../types/reminder';
 
 interface TodayPageProps {
   reminders: Reminder[];
   snoozeMinutes: number;
+  clockStyle: ClockStyle;
+  onOpenChecklist: (kind: ChecklistKind) => void;
   onDone: (reminder: Reminder) => void;
   onSnooze: (reminder: Reminder) => void;
   onNotDone: (reminder: Reminder) => void;
@@ -36,6 +44,8 @@ function startOfLocalDay(date: Date, addDays = 0): number {
 export const TodayPage: React.FC<TodayPageProps> = ({
   reminders,
   snoozeMinutes,
+  clockStyle,
+  onOpenChecklist,
   onDone,
   onSnooze,
   onNotDone,
@@ -129,6 +139,30 @@ export const TodayPage: React.FC<TodayPageProps> = ({
           aria-label="Add a new reminder"
         >
           + Add
+        </button>
+      </div>
+
+      <OrientationClock
+        clockStyle={clockStyle}
+        nextDueAtIso={nextReminder ? nextReminder.dueAt : null}
+      />
+
+      <div className="checklist-buttons-row" role="group" aria-label="Routine checklists">
+        <button
+          type="button"
+          className="checklist-launch-btn"
+          onClick={() => onOpenChecklist('leaving')}
+        >
+          <span className="checklist-launch-title">I&apos;m leaving home</span>
+          <span className="checklist-launch-sub">Check keys, medicines &amp; items</span>
+        </button>
+        <button
+          type="button"
+          className="checklist-launch-btn"
+          onClick={() => onOpenChecklist('home')}
+        >
+          <span className="checklist-launch-title">I&apos;m home</span>
+          <span className="checklist-launch-sub">Settle in &amp; evening checks</span>
         </button>
       </div>
 

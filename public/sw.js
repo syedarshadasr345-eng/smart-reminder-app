@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kindreminder-cache-v1';
+const CACHE_NAME = 'kindreminder-cache-v2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -69,7 +69,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for hashed assets & local static icons
+  // Cache-first for hashed assets, local icons, and MediaPipe files after first camera use
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;

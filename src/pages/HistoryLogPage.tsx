@@ -178,6 +178,7 @@ export const HistoryLogPage: React.FC<HistoryLogPageProps> = ({
                         }`}
                       >
                         {entry.action === 'done' ? 'Done' : 'Not done'}
+                        {entry.source === 'gesture' ? ' · by gesture' : ''}
                       </span>
                     </li>
                   );

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
+import { ChecklistModal } from './components/ChecklistModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { GestureCameraBar } from './components/GestureCameraBar';
 import { MedicineConfirmDialog } from './components/MedicineConfirmDialog';
 import { NudgeAlertBanner } from './components/NudgeAlertBanner';
 import { OnboardingModal } from './components/OnboardingModal';
@@ -15,6 +17,7 @@ import { showBackgroundNotification } from './nudge/notifications';
 import { NudgeLadderController } from './nudge/nudgeLadder';
 import { playGentleChime, triggerShortHaptic, unlockAudio } from './nudge/sound';
 import { formatDueSummary } from './parser/timeParser';
+import type { GestureAction, RecognizedGestureName } from './gestures/holdTracker';
 import { AllRemindersPage } from './pages/AllRemindersPage';
 import { HistoryLogPage } from './pages/HistoryLogPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -23,6 +26,8 @@ import { reminderStorage } from './storage/reminderStorage';
 import type {
   AppSettings,
   AppTab,
+  ChecklistKind,
+  ChecklistsConfig,
   CompletionLogEntry,
   NewReminderInput,
   Reminder,
@@ -44,6 +49,15 @@ export function App() {
     reminderStorage.getLog()
   );
   const [settings, setSettings] = useState<AppSettings>(() => reminderStorage.getSettings());
+  const [checklists, setChecklists] = useState<ChecklistsConfig>(() =>
+    reminderStorage.getChecklists()
+  );
+  const [openChecklist, setOpenChecklist] = useState<ChecklistKind | null>(null);
+  const [gestureSync, setGestureSync] = useState<{
+    cameraActive: boolean;
+    activeGesture: RecognizedGestureName | null;
+    progress: number;
+  }>({ cameraActive: false, activeGesture: null, progress: 0 });
   const [storageWarning, setStorageWarning] = useState<string | null>(() =>
     reminderStorage.consumeWarning()
   );
@@ -348,7 +362,7 @@ export function App() {
   }, []);
 
   const commitDoneOrNotDone = useCallback(
-    (reminder: Reminder, action: 'done' | 'not_done') => {
+    (reminder: Reminder, action: 'done' | 'not_done', source: 'button' | 'gesture' = 'button') => {
       const snapshot: Reminder = { ...reminder };
       const currentNow = new Date();
       removeFromAlertLists(reminder.id);
@@ -366,6 +380,7 @@ export function App() {
           category: reminder.category,
           whyNote: reminder.whyNote,
           action,
+          source,
           completedAt: currentNow.toISOString(),
         });
 
@@ -394,12 +409,13 @@ export function App() {
         setReminders(reminderStorage.getAll());
         setLogEntries(reminderStorage.getLog());
 
+        const sourceSuffix = source === 'gesture' ? ' (by gesture)' : '';
         const label =
           action === 'done'
             ? nextIso
-              ? `Marked done. Next: ${formatDueSummary(new Date(nextIso))}`
-              : 'Marked done. Well done!'
-            : 'Marked not done.';
+              ? `Marked done${sourceSuffix}. Next: ${formatDueSummary(new Date(nextIso))}`
+              : `Marked done${sourceSuffix}. Well done!`
+            : `Marked not done${sourceSuffix}.`;
 
         showToast(
           {
@@ -440,18 +456,18 @@ export function App() {
   );
 
   const handleDoneClick = useCallback(
-    (reminder: Reminder) => {
+    (reminder: Reminder, source: 'button' | 'gesture' = 'button') => {
       if (reminder.category === 'medicine') {
         setPendingMedicineConfirm(reminder);
         return;
       }
-      commitDoneOrNotDone(reminder, 'done');
+      commitDoneOrNotDone(reminder, 'done', source);
     },
     [commitDoneOrNotDone]
   );
 
   const handleSnooze = useCallback(
-    (reminder: Reminder) => {
+    (reminder: Reminder, source: 'button' | 'gesture' = 'button') => {
       const currentNow = new Date();
       const mins = settingsRef.current.defaultSnoozeMinutes || 10;
       const snoozedDueAt = computeSnoozeDueAt(currentNow, mins);
@@ -466,7 +482,9 @@ export function App() {
         });
         checkStorageWarning();
         setReminders(reminderStorage.getAll());
-        showToast({ text: `Snoozed for ${mins} minutes` });
+        showToast({
+          text: `Snoozed for ${mins} minutes${source === 'gesture' ? ' (by gesture)' : ''}`,
+        });
       } catch {
         showToast({
           text: 'Could not snooze reminder. Storage may be full.',
@@ -478,10 +496,44 @@ export function App() {
   );
 
   const handleNotDone = useCallback(
-    (reminder: Reminder) => {
-      commitDoneOrNotDone(reminder, 'not_done');
+    (reminder: Reminder, source: 'button' | 'gesture' = 'button') => {
+      commitDoneOrNotDone(reminder, 'not_done', source);
     },
     [commitDoneOrNotDone]
+  );
+
+  const handleGestureAction = useCallback(
+    (action: GestureAction) => {
+      if (pendingMedicineConfirm) {
+        const item = pendingMedicineConfirm;
+        setPendingMedicineConfirm(null);
+        if (action === 'done') {
+          commitDoneOrNotDone(item, 'done', 'gesture');
+        } else if (action === 'snooze') {
+          handleSnooze(item, 'gesture');
+        } else {
+          handleNotDone(item, 'gesture');
+        }
+        return;
+      }
+
+      if (!activeAlert) return;
+      if (action === 'done') {
+        handleDoneClick(activeAlert, 'gesture');
+      } else if (action === 'snooze') {
+        handleSnooze(activeAlert, 'gesture');
+      } else {
+        handleNotDone(activeAlert, 'gesture');
+      }
+    },
+    [
+      activeAlert,
+      commitDoneOrNotDone,
+      handleDoneClick,
+      handleNotDone,
+      handleSnooze,
+      pendingMedicineConfirm,
+    ]
   );
 
   const handleUnlockSound = useCallback(() => {
@@ -630,6 +682,37 @@ export function App() {
     }
   };
 
+  const handleUpdateChecklists = (next: ChecklistsConfig, confirmText?: string) => {
+    const saved = reminderStorage.saveChecklists(next);
+    setChecklists(saved);
+    checkStorageWarning();
+    if (confirmText) {
+      showToast({ text: confirmText }, 2500);
+    }
+  };
+
+  const handleResetChecklists = () => {
+    const reset = reminderStorage.resetChecklists();
+    setChecklists(reset);
+    checkStorageWarning();
+    showToast({ text: 'Checklists reset to defaults.' }, 2500);
+  };
+
+  const handleChecklistCompleteLog = (summaryTitle: string) => {
+    const kind = openChecklist ?? 'leaving';
+    reminderStorage.addLog({
+      reminderId: `checklist-${kind}`,
+      title: summaryTitle,
+      category: 'other',
+      action: 'done',
+      completedAt: new Date().toISOString(),
+    });
+    checkStorageWarning();
+    setLogEntries(reminderStorage.getLog());
+    triggerShortHaptic(settings.vibrationEnabled);
+    showToast({ text: summaryTitle }, 3500);
+  };
+
   const handleClearHistory = () => {
     reminderStorage.clearHistory();
     checkStorageWarning();
@@ -644,6 +727,7 @@ export function App() {
       setReminders(reminderStorage.getAll());
       setLogEntries(reminderStorage.getLog());
       setSettings(reminderStorage.getSettings());
+      setChecklists(reminderStorage.getChecklists());
       setAlertQueue([]);
       setMissedAlerts([]);
       showToast({
@@ -671,6 +755,7 @@ export function App() {
     setReminders([]);
     setLogEntries([]);
     setSettings(reminderStorage.getSettings());
+    setChecklists(reminderStorage.getChecklists());
     setAlertQueue([]);
     setMissedAlerts([]);
     setActiveTab('today');
@@ -774,10 +859,23 @@ export function App() {
           onDismissMissedNotice={() => setMissedAlerts([])}
         />
 
+        {(activeTab === 'today' || activeAlert !== null || pendingMedicineConfirm !== null) && (
+          <GestureCameraBar
+            enabled={settings.cameraGesturesEnabled}
+            holdSeconds={settings.gestureHoldSeconds}
+            hasActiveAlert={activeAlert !== null || pendingMedicineConfirm !== null}
+            isMedicineConfirmOpen={pendingMedicineConfirm !== null}
+            onTriggerAction={handleGestureAction}
+            onStatusSync={setGestureSync}
+          />
+        )}
+
         {activeTab === 'today' && (
           <TodayPage
             reminders={reminders}
             snoozeMinutes={settings.defaultSnoozeMinutes}
+            clockStyle={settings.clockStyle}
+            onOpenChecklist={setOpenChecklist}
             onDone={handleDoneClick}
             onSnooze={handleSnooze}
             onNotDone={handleNotDone}
@@ -806,7 +904,10 @@ export function App() {
         {activeTab === 'settings' && (
           <SettingsPage
             settings={settings}
+            checklists={checklists}
             onUpdateSettings={handleUpdateSettings}
+            onUpdateChecklists={handleUpdateChecklists}
+            onResetChecklists={handleResetChecklists}
             onUnlockAudioTest={handleUnlockSound}
             onImportConfirmed={handleImportConfirmed}
             onDeleteAllData={() => void handleDeleteAllData()}
@@ -845,11 +946,15 @@ export function App() {
 
       <MedicineConfirmDialog
         reminder={pendingMedicineConfirm}
+        cameraActive={gestureSync.cameraActive}
+        gestureConfirmProgress={
+          gestureSync.activeGesture === 'Thumb_Up' ? gestureSync.progress : 0
+        }
         onConfirm={() => {
           if (pendingMedicineConfirm) {
             const item = pendingMedicineConfirm;
             setPendingMedicineConfirm(null);
-            commitDoneOrNotDone(item, 'done');
+            commitDoneOrNotDone(item, 'done', 'button');
           }
         }}
         onCancel={() => setPendingMedicineConfirm(null)}
@@ -874,6 +979,28 @@ export function App() {
         onFinishWithSound={completeOnboardingWithSound}
         onFinishWithoutSound={completeOnboardingWithoutSound}
         onSkip={handleSkipOnboarding}
+      />
+
+      <ChecklistModal
+        kind={openChecklist}
+        items={openChecklist ? checklists[openChecklist] : []}
+        todayPendingMedicines={reminders.filter((r) => {
+          if (r.status === 'done' || r.category !== 'medicine') return false;
+          const d = new Date(r.dueAt);
+          const endOfToday = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 1,
+            0,
+            0,
+            0,
+            0
+          ).getTime();
+          return d.getTime() < endOfToday;
+        })}
+        includeTodayMedicinesInLeaving={checklists.includeTodayMedicinesInLeaving}
+        onClose={() => setOpenChecklist(null)}
+        onLogCompletion={handleChecklistCompleteLog}
       />
 
       <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />

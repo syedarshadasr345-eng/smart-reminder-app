@@ -3,12 +3,16 @@ import type { Reminder } from '../types/reminder';
 
 interface MedicineConfirmDialogProps {
   reminder: Reminder | null;
+  cameraActive?: boolean;
+  gestureConfirmProgress?: number;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
 export const MedicineConfirmDialog: React.FC<MedicineConfirmDialogProps> = ({
   reminder,
+  cameraActive = false,
+  gestureConfirmProgress = 0,
   onConfirm,
   onCancel,
 }) => {
@@ -68,6 +72,15 @@ export const MedicineConfirmDialog: React.FC<MedicineConfirmDialogProps> = ({
         </p>
         {reminder.whyNote && (
           <p className="reminder-why-note">Note: {reminder.whyNote}</p>
+        )}
+        {cameraActive && (
+          <div className="gentle-notice-box" role="status" aria-live="polite">
+            {gestureConfirmProgress > 0 ? (
+              <span>Keep holding thumbs up to confirm...</span>
+            ) : (
+              <span>Camera on: hold thumbs up again to confirm, or tap a button.</span>
+            )}
+          </div>
         )}
         <div className="confirm-dialog-actions">
           <button

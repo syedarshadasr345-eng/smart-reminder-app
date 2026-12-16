@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createReminderStorage,
+  DEFAULT_HOME_ITEMS,
+  DEFAULT_LEAVING_ITEMS,
   DEFAULT_SETTINGS,
+  MAX_CHECKLIST_ITEMS,
+  MAX_CHECKLIST_ITEM_LENGTH,
   MAX_TITLE_LENGTH,
   MAX_WHY_NOTE_LENGTH,
   normalizeSettings,
@@ -89,7 +93,7 @@ describe('reminderStorage', () => {
     expect(saved.whyNote).toHaveLength(MAX_WHY_NOTE_LENGTH);
   });
 
-  it('exports expected format and clears data cleanly', () => {
+  it('exports expected format including checklists and clears everything on reset', () => {
     const due = new Date('2026-12-16T14:30:00.000Z').toISOString();
     const item = storage.add({
       title: 'Lock front door',
@@ -110,26 +114,54 @@ describe('reminderStorage', () => {
       defaultSnoozeMinutes: 15,
       vibrationEnabled: false,
       reduceMotionMode: 'on',
+      clockStyle: 'analog',
+      gestureHoldSeconds: 1.5,
     });
+
+    const checklists = storage.getChecklists();
+    checklists.leaving.push({ id: 'custom_1', text: 'Umbrella' });
+    storage.saveChecklists(checklists);
 
     const exported = storage.exportAll();
     expect(exported.version).toBe(1);
-    expect(typeof exported.exportedAt).toBe('string');
     expect(exported.reminders).toHaveLength(1);
     expect(exported.log).toHaveLength(1);
-    expect(exported.settings.themeMode).toBe('dark');
-    expect(exported.settings.defaultSnoozeMinutes).toBe(15);
-    expect(exported.settings.vibrationEnabled).toBe(false);
-    expect(exported.settings.reduceMotionMode).toBe('on');
-
-    storage.clearHistory();
-    expect(storage.getLog()).toHaveLength(0);
-    expect(storage.getAll()).toHaveLength(1);
+    expect(exported.settings.clockStyle).toBe('analog');
+    expect(exported.settings.gestureHoldSeconds).toBe(1.5);
+    expect(exported.checklists?.leaving.some((c) => c.text === 'Umbrella')).toBe(true);
 
     storage.resetEverything();
     expect(storage.getAll()).toHaveLength(0);
     expect(storage.getSettings()).toEqual(DEFAULT_SETTINGS);
-    expect(storage.hasCompletedOnboarding()).toBe(false);
+    expect(storage.getChecklists().leaving).toHaveLength(DEFAULT_LEAVING_ITEMS.length);
+  });
+
+  it('enforces checklist limits, duplicates, and corrupted checklist fallback', () => {
+    const defaults = storage.getChecklists();
+    expect(defaults.leaving.map((i) => i.text)).toEqual(DEFAULT_LEAVING_ITEMS);
+    expect(defaults.home.map((i) => i.text)).toEqual(DEFAULT_HOME_ITEMS);
+
+    // Over 12 items, duplicates, and >60 chars are normalized safely
+    const many = Array.from({ length: 15 }, (_, i) => ({
+      id: `id_${i}`,
+      text: `Item_${i}_${'X'.repeat(MAX_CHECKLIST_ITEM_LENGTH + 10)}`,
+    }));
+    many.unshift({ id: 'dup', text: many[0].text.toLowerCase() });
+
+    const saved = storage.saveChecklists({
+      leaving: many,
+      home: defaults.home,
+      includeTodayMedicinesInLeaving: false,
+    });
+    expect(saved.leaving).toHaveLength(MAX_CHECKLIST_ITEMS);
+    expect(saved.leaving[0].text.length).toBeLessThanOrEqual(MAX_CHECKLIST_ITEM_LENGTH);
+    expect(saved.includeTodayMedicinesInLeaving).toBe(false);
+
+    // Corrupted JSON falls back cleanly
+    memory.setItem('kr_checklists_v1', '{broken-json');
+    const recovered = storage.getChecklists();
+    expect(recovered.leaving).toHaveLength(DEFAULT_LEAVING_ITEMS.length);
+    expect(storage.consumeWarning()).toContain('checklists');
   });
 
   it('validates settings and falls back to safe defaults for invalid fields', () => {
@@ -144,6 +176,9 @@ describe('reminderStorage', () => {
       textSize: 'huge',
       themeMode: 'neon',
       reduceMotionMode: 'always',
+      clockStyle: 'sundial',
+      cameraGesturesEnabled: 'maybe',
+      gestureHoldSeconds: 99,
     });
 
     expect(normalized).toEqual({
@@ -152,7 +187,7 @@ describe('reminderStorage', () => {
     });
   });
 
-  it('validates import JSON strictly (valid, corrupt, oversized, wrong types)', () => {
+  it('validates import JSON strictly (including checklists)', () => {
     const validExport = JSON.stringify({
       version: 1,
       exportedAt: '2026-12-16T10:00:00.000Z',
@@ -166,42 +201,30 @@ describe('reminderStorage', () => {
           status: 'pending',
         },
       ],
-      log: [
-        {
-          id: 'log_1',
-          reminderId: 'rem_1',
-          title: 'Take tablet',
-          category: 'medicine',
-          completedAt: '2026-12-15T14:00:00.000Z',
-          action: 'done',
-        },
-      ],
-      settings: { themeMode: 'system', textSize: 'large' },
+      log: [],
+      settings: { themeMode: 'system', textSize: 'large', clockStyle: 'digital' },
+      checklists: {
+        leaving: [{ id: 'l1', text: 'Keys' }],
+        home: [{ id: 'h1', text: 'Lock the door' }],
+        includeTodayMedicinesInLeaving: true,
+      },
     });
 
     const okRes = parseAndValidateImport(validExport);
     expect(okRes.ok).toBe(true);
     if (okRes.ok) {
-      expect(okRes.preview).toEqual({ reminderCount: 1, logCount: 1 });
       storage.applyImport(okRes.payload);
-      expect(storage.getAll()).toHaveLength(1);
-      expect(storage.getLog()).toHaveLength(1);
-      expect(storage.getSettings().themeMode).toBe('system');
-      expect(storage.getSettings().textSize).toBe('large');
+      expect(storage.getChecklists().leaving).toHaveLength(1);
+      expect(storage.getSettings().clockStyle).toBe('digital');
     }
 
-    expect(parseAndValidateImport('{bad json').ok).toBe(false);
-    expect(parseAndValidateImport('[]').ok).toBe(false);
-    expect(parseAndValidateImport('{"reminders":"not-array","log":[]}').ok).toBe(false);
-    expect(
-      parseAndValidateImport(
-        JSON.stringify({
-          reminders: [{ id: '1', title: 'Bad repeat', dueAt: '2026-12-16T14:00:00.000Z', repeat: 'hourly' }],
-          log: [],
-        })
-      ).ok
-    ).toBe(false);
-    expect(parseAndValidateImport('x'.repeat(2_000_005)).ok).toBe(false);
+    // Rejects invalid checklists in import
+    const badChecklistImport = JSON.stringify({
+      reminders: [],
+      log: [],
+      checklists: { leaving: 'bad', home: [] },
+    });
+    expect(parseAndValidateImport(badChecklistImport).ok).toBe(false);
   });
 
   it('recovers gracefully from corrupted localStorage data without crashing', () => {

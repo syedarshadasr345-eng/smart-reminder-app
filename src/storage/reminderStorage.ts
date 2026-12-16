@@ -1,5 +1,8 @@
 import type {
   AppSettings,
+  ChecklistItem,
+  ChecklistsConfig,
+  ClockStyle,
   CompletionLogEntry,
   NewReminderInput,
   ReduceMotionMode,
@@ -19,6 +22,8 @@ export const MAX_FIRED_KEYS = 300;
 export const MAX_IMPORT_BYTES = 2_000_000;
 export const MAX_IMPORT_REMINDERS = 2000;
 export const MAX_IMPORT_LOG = 5000;
+export const MAX_CHECKLIST_ITEMS = 12;
+export const MAX_CHECKLIST_ITEM_LENGTH = 60;
 
 const STORAGE_KEYS = {
   REMINDERS: 'kr_reminders_v1',
@@ -26,6 +31,7 @@ const STORAGE_KEYS = {
   SETTINGS: 'kr_settings_v1',
   FIRED_KEYS: 'kr_fired_keys_v1',
   ONBOARDING: 'kr_onboarding_done_v1',
+  CHECKLISTS: 'kr_checklists_v1',
 } as const;
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -39,7 +45,39 @@ export const DEFAULT_SETTINGS: AppSettings = {
   textSize: 'normal',
   themeMode: 'light',
   reduceMotionMode: 'system',
+  clockStyle: 'both',
+  cameraGesturesEnabled: true,
+  gestureHoldSeconds: 1,
 };
+
+export const DEFAULT_LEAVING_ITEMS: readonly string[] = [
+  'Keys',
+  'Wallet',
+  'Phone',
+  'Medicines',
+  'Glasses',
+];
+
+export const DEFAULT_HOME_ITEMS: readonly string[] = [
+  'Lock the door',
+  'Put keys in their place',
+  'Charge phone',
+  'Take evening tablets if due',
+];
+
+export function createDefaultChecklists(): ChecklistsConfig {
+  return {
+    leaving: DEFAULT_LEAVING_ITEMS.map((text, idx) => ({
+      id: `chk_leave_${idx + 1}`,
+      text,
+    })),
+    home: DEFAULT_HOME_ITEMS.map((text, idx) => ({
+      id: `chk_home_${idx + 1}`,
+      text,
+    })),
+    includeTodayMedicinesInLeaving: true,
+  };
+}
 
 const VALID_REPEATS: readonly RepeatRule[] = ['none', 'daily', 'weekly'];
 const VALID_CATEGORIES: readonly ReminderCategory[] = ['medicine', 'meal', 'keys', 'other'];
@@ -47,9 +85,11 @@ const VALID_STATUSES: readonly ReminderStatus[] = ['pending', 'snoozed', 'done']
 const VALID_TEXT_SIZES: readonly TextSize[] = ['normal', 'large', 'xlarge'];
 const VALID_THEME_MODES: readonly ThemeMode[] = ['light', 'dark', 'system'];
 const VALID_REDUCE_MOTION: readonly ReduceMotionMode[] = ['system', 'on', 'off'];
+const VALID_CLOCK_STYLES: readonly ClockStyle[] = ['digital', 'analog', 'both'];
 const ALLOWED_SNOOZE_VALUES = new Set([5, 10, 15, 30]);
+const ALLOWED_HOLD_SECONDS = new Set([1, 1.5, 2]);
 
-function sanitizeText(value: unknown, maxLength: number): string {
+export function sanitizePlainText(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
   let out = '';
   for (let i = 0; i < value.length; i++) {
@@ -76,7 +116,7 @@ function normalizeReminder(raw: unknown): Reminder | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
 
-  const title = sanitizeText(obj.title, MAX_TITLE_LENGTH);
+  const title = sanitizePlainText(obj.title, MAX_TITLE_LENGTH);
   if (!title || !isValidIsoDate(obj.dueAt)) return null;
 
   const repeat: RepeatRule = VALID_REPEATS.includes(obj.repeat as RepeatRule)
@@ -107,18 +147,24 @@ function normalizeReminder(raw: unknown): Reminder | null {
   };
 }
 
+function sanitizeText(value: unknown, maxLength: number): string {
+  return sanitizePlainText(value, maxLength);
+}
+
 function normalizeLogEntry(raw: unknown): CompletionLogEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
 
-  const title = sanitizeText(obj.title, MAX_TITLE_LENGTH);
+  const title = sanitizePlainText(obj.title, MAX_TITLE_LENGTH);
   if (!title || !isValidIsoDate(obj.completedAt)) return null;
 
   const category: ReminderCategory = VALID_CATEGORIES.includes(obj.category as ReminderCategory)
     ? (obj.category as ReminderCategory)
     : 'other';
   const action: 'done' | 'not_done' = obj.action === 'not_done' ? 'not_done' : 'done';
-  const whyNote = sanitizeText(obj.whyNote, MAX_WHY_NOTE_LENGTH);
+  const whyNote = sanitizePlainText(obj.whyNote, MAX_WHY_NOTE_LENGTH);
+  const source: 'button' | 'gesture' | undefined =
+    obj.source === 'gesture' ? 'gesture' : obj.source === 'button' ? 'button' : undefined;
 
   return {
     id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.slice(0, 80) : generateId('log'),
@@ -128,6 +174,46 @@ function normalizeLogEntry(raw: unknown): CompletionLogEntry | null {
     whyNote: whyNote || undefined,
     completedAt: new Date(obj.completedAt).toISOString(),
     action,
+    source,
+  };
+}
+
+function normalizeChecklistArray(raw: unknown, fallbackDefaults: readonly string[], prefix: string): ChecklistItem[] {
+  if (!Array.isArray(raw)) {
+    return fallbackDefaults.map((text, idx) => ({ id: `${prefix}_${idx + 1}`, text }));
+  }
+
+  const seen = new Set<string>();
+  const items: ChecklistItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const text = sanitizePlainText(rec.text, MAX_CHECKLIST_ITEM_LENGTH);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.slice(0, 60) : generateId(prefix),
+      text,
+    });
+    if (items.length >= MAX_CHECKLIST_ITEMS) break;
+  }
+  return items;
+}
+
+export function normalizeChecklists(raw: unknown): ChecklistsConfig {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultChecklists();
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    leaving: normalizeChecklistArray(obj.leaving, DEFAULT_LEAVING_ITEMS, 'chk_leave'),
+    home: normalizeChecklistArray(obj.home, DEFAULT_HOME_ITEMS, 'chk_home'),
+    includeTodayMedicinesInLeaving:
+      typeof obj.includeTodayMedicinesInLeaving === 'boolean'
+        ? obj.includeTodayMedicinesInLeaving
+        : true,
   };
 }
 
@@ -143,6 +229,11 @@ export function normalizeSettings(raw: unknown): AppSettings {
       : Number.isFinite(snoozeNum) && snoozeNum >= 1 && snoozeNum <= 120
       ? Math.round(snoozeNum)
       : DEFAULT_SETTINGS.defaultSnoozeMinutes;
+
+  const holdNum = Number(obj.gestureHoldSeconds);
+  const validHold: 1 | 1.5 | 2 = ALLOWED_HOLD_SECONDS.has(holdNum)
+    ? (holdNum as 1 | 1.5 | 2)
+    : DEFAULT_SETTINGS.gestureHoldSeconds;
 
   let themeMode: ThemeMode = DEFAULT_SETTINGS.themeMode;
   if (VALID_THEME_MODES.includes(obj.themeMode as ThemeMode)) {
@@ -180,6 +271,14 @@ export function normalizeSettings(raw: unknown): AppSettings {
     reduceMotionMode: VALID_REDUCE_MOTION.includes(obj.reduceMotionMode as ReduceMotionMode)
       ? (obj.reduceMotionMode as ReduceMotionMode)
       : DEFAULT_SETTINGS.reduceMotionMode,
+    clockStyle: VALID_CLOCK_STYLES.includes(obj.clockStyle as ClockStyle)
+      ? (obj.clockStyle as ClockStyle)
+      : DEFAULT_SETTINGS.clockStyle,
+    cameraGesturesEnabled:
+      typeof obj.cameraGesturesEnabled === 'boolean'
+        ? obj.cameraGesturesEnabled
+        : DEFAULT_SETTINGS.cameraGesturesEnabled,
+    gestureHoldSeconds: validHold,
   };
 }
 
@@ -193,6 +292,18 @@ export type ImportValidationResult =
       ok: false;
       error: string;
     };
+
+function validateChecklistArrayStrict(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length > MAX_CHECKLIST_ITEMS) return false;
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return false;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.text !== 'string' || !sanitizePlainText(rec.text, MAX_CHECKLIST_ITEM_LENGTH)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function parseAndValidateImport(jsonText: string): ImportValidationResult {
   if (typeof jsonText !== 'string' || !jsonText.trim()) {
@@ -272,6 +383,18 @@ export function parseAndValidateImport(jsonText: string): ImportValidationResult
     log.push(normalizedLog);
   }
 
+  let checklists: ChecklistsConfig | undefined;
+  if (obj.checklists !== undefined) {
+    if (!obj.checklists || typeof obj.checklists !== 'object' || Array.isArray(obj.checklists)) {
+      return { ok: false, error: 'Invalid checklists structure in file. Nothing was changed.' };
+    }
+    const chk = obj.checklists as Record<string, unknown>;
+    if (!validateChecklistArrayStrict(chk.leaving) || !validateChecklistArrayStrict(chk.home)) {
+      return { ok: false, error: 'Invalid checklist items in file. Nothing was changed.' };
+    }
+    checklists = normalizeChecklists(obj.checklists);
+  }
+
   const settings = normalizeSettings(obj.settings);
 
   return {
@@ -286,6 +409,7 @@ export function parseAndValidateImport(jsonText: string): ImportValidationResult
       reminders,
       log: log.slice(0, MAX_LOG_ENTRIES),
       settings,
+      checklists,
     },
   };
 }
@@ -304,6 +428,9 @@ export interface ReminderStorage {
   applyImport(payload: StorageExportPayload): void;
   getSettings(): AppSettings;
   saveSettings(settings: AppSettings): AppSettings;
+  getChecklists(): ChecklistsConfig;
+  saveChecklists(config: ChecklistsConfig): ChecklistsConfig;
+  resetChecklists(): ChecklistsConfig;
   getFiredKeys(): string[];
   markFired(key: string): void;
   clearFired(): void;
@@ -397,7 +524,7 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
     },
 
     add(input: NewReminderInput): Reminder {
-      const title = sanitizeText(input.title, MAX_TITLE_LENGTH);
+      const title = sanitizePlainText(input.title, MAX_TITLE_LENGTH);
       if (!title) {
         throw new Error('Please enter what you want to be reminded about.');
       }
@@ -405,7 +532,7 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
         throw new Error('Please choose a valid date and time.');
       }
 
-      const whyNote = sanitizeText(input.whyNote, MAX_WHY_NOTE_LENGTH);
+      const whyNote = sanitizePlainText(input.whyNote, MAX_WHY_NOTE_LENGTH);
       const nowIso = new Date().toISOString();
       const repeat: RepeatRule = VALID_REPEATS.includes(input.repeat as RepeatRule)
         ? (input.repeat as RepeatRule)
@@ -441,7 +568,7 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
 
       const current = list[idx];
       const nextTitle =
-        patch.title !== undefined ? sanitizeText(patch.title, MAX_TITLE_LENGTH) : current.title;
+        patch.title !== undefined ? sanitizePlainText(patch.title, MAX_TITLE_LENGTH) : current.title;
       if (!nextTitle) {
         throw new Error('Reminder text cannot be empty.');
       }
@@ -457,7 +584,7 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
 
       const nextWhy =
         patch.whyNote !== undefined
-          ? sanitizeText(patch.whyNote, MAX_WHY_NOTE_LENGTH) || undefined
+          ? sanitizePlainText(patch.whyNote, MAX_WHY_NOTE_LENGTH) || undefined
           : current.whyNote;
 
       const updated: Reminder = {
@@ -493,7 +620,7 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
     },
 
     addLog(entry: Omit<CompletionLogEntry, 'id' | 'completedAt'> & { completedAt?: string }): CompletionLogEntry {
-      const title = sanitizeText(entry.title, MAX_TITLE_LENGTH);
+      const title = sanitizePlainText(entry.title, MAX_TITLE_LENGTH);
       if (!title) {
         throw new Error('Log entry requires a reminder title.');
       }
@@ -506,9 +633,10 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
         reminderId: entry.reminderId,
         title,
         category: VALID_CATEGORIES.includes(entry.category) ? entry.category : 'other',
-        whyNote: sanitizeText(entry.whyNote, MAX_WHY_NOTE_LENGTH) || undefined,
+        whyNote: sanitizePlainText(entry.whyNote, MAX_WHY_NOTE_LENGTH) || undefined,
         completedAt,
         action: entry.action === 'not_done' ? 'not_done' : 'done',
+        source: entry.source,
       };
 
       const existing = this.getLog();
@@ -536,6 +664,7 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
       removeRaw(STORAGE_KEYS.FIRED_KEYS);
       removeRaw(STORAGE_KEYS.SETTINGS);
       removeRaw(STORAGE_KEYS.ONBOARDING);
+      removeRaw(STORAGE_KEYS.CHECKLISTS);
     },
 
     exportAll(): StorageExportPayload {
@@ -545,6 +674,7 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
         reminders: this.getAll(),
         log: this.getLog(),
         settings: this.getSettings(),
+        checklists: this.getChecklists(),
       };
     },
 
@@ -552,6 +682,9 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
       saveReminders(payload.reminders);
       saveLog(payload.log);
       this.saveSettings(payload.settings);
+      if (payload.checklists) {
+        this.saveChecklists(payload.checklists);
+      }
       removeRaw(STORAGE_KEYS.FIRED_KEYS);
     },
 
@@ -570,6 +703,34 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
       const normalized = normalizeSettings(settings);
       writeRaw(STORAGE_KEYS.SETTINGS, JSON.stringify(normalized));
       return normalized;
+    },
+
+    getChecklists(): ChecklistsConfig {
+      const raw = readRaw(STORAGE_KEYS.CHECKLISTS);
+      if (!raw) return createDefaultChecklists();
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          lastWarning = 'Saved checklists looked damaged; defaults were restored.';
+          return createDefaultChecklists();
+        }
+        return normalizeChecklists(parsed);
+      } catch {
+        lastWarning = 'Saved checklists were unreadable; defaults were restored.';
+        return createDefaultChecklists();
+      }
+    },
+
+    saveChecklists(config: ChecklistsConfig): ChecklistsConfig {
+      const normalized = normalizeChecklists(config);
+      writeRaw(STORAGE_KEYS.CHECKLISTS, JSON.stringify(normalized));
+      return normalized;
+    },
+
+    resetChecklists(): ChecklistsConfig {
+      const defaults = createDefaultChecklists();
+      writeRaw(STORAGE_KEYS.CHECKLISTS, JSON.stringify(defaults));
+      return defaults;
     },
 
     getFiredKeys(): string[] {

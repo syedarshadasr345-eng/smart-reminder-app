@@ -10,7 +10,24 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ReduceMotionMode = 'system' | 'on' | 'off';
 
+export type ClockStyle = 'digital' | 'analog' | 'both';
+
+export type ChecklistKind = 'leaving' | 'home';
+
+export type GestureHoldSeconds = 1 | 1.5 | 2;
+
 export type AppTab = 'today' | 'all' | 'log' | 'settings';
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+}
+
+export interface ChecklistsConfig {
+  leaving: ChecklistItem[];
+  home: ChecklistItem[];
+  includeTodayMedicinesInLeaving: boolean;
+}
 
 export interface Reminder {
   id: string;
@@ -43,6 +60,7 @@ export interface CompletionLogEntry {
   whyNote?: string;
   completedAt: string; // ISO 8601 timestamp
   action: 'done' | 'not_done';
+  source?: 'button' | 'gesture';
 }
 
 export interface AppSettings {
@@ -56,6 +74,9 @@ export interface AppSettings {
   textSize: TextSize;
   themeMode: ThemeMode;
   reduceMotionMode: ReduceMotionMode;
+  clockStyle: ClockStyle;
+  cameraGesturesEnabled: boolean;
+  gestureHoldSeconds: GestureHoldSeconds;
 }
 
 export interface StorageExportPayload {
@@ -64,4 +85,5 @@ export interface StorageExportPayload {
   reminders: Reminder[];
   log: CompletionLogEntry[];
   settings: AppSettings;
+  checklists?: ChecklistsConfig;
 }
