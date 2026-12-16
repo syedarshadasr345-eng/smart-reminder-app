@@ -2,18 +2,23 @@ import type {
   AppSettings,
   CompletionLogEntry,
   NewReminderInput,
+  ReduceMotionMode,
   Reminder,
   ReminderCategory,
   ReminderStatus,
   RepeatRule,
   StorageExportPayload,
   TextSize,
+  ThemeMode,
 } from '../types/reminder';
 
 export const MAX_TITLE_LENGTH = 160;
 export const MAX_WHY_NOTE_LENGTH = 240;
 export const MAX_LOG_ENTRIES = 500;
 export const MAX_FIRED_KEYS = 300;
+export const MAX_IMPORT_BYTES = 2_000_000;
+export const MAX_IMPORT_REMINDERS = 2000;
+export const MAX_IMPORT_LOG = 5000;
 
 const STORAGE_KEYS = {
   REMINDERS: 'kr_reminders_v1',
@@ -30,14 +35,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultSnoozeMinutes: 10,
   soundEnabled: true,
   voiceEnabled: true,
+  vibrationEnabled: true,
   textSize: 'normal',
-  darkMode: false,
+  themeMode: 'light',
+  reduceMotionMode: 'system',
 };
 
 const VALID_REPEATS: readonly RepeatRule[] = ['none', 'daily', 'weekly'];
 const VALID_CATEGORIES: readonly ReminderCategory[] = ['medicine', 'meal', 'keys', 'other'];
 const VALID_STATUSES: readonly ReminderStatus[] = ['pending', 'snoozed', 'done'];
 const VALID_TEXT_SIZES: readonly TextSize[] = ['normal', 'large', 'xlarge'];
+const VALID_THEME_MODES: readonly ThemeMode[] = ['light', 'dark', 'system'];
+const VALID_REDUCE_MOTION: readonly ReduceMotionMode[] = ['system', 'on', 'off'];
+const ALLOWED_SNOOZE_VALUES = new Set([5, 10, 15, 30]);
 
 function sanitizeText(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
@@ -121,15 +131,31 @@ function normalizeLogEntry(raw: unknown): CompletionLogEntry | null {
   };
 }
 
-function normalizeSettings(raw: unknown): AppSettings {
+export function normalizeSettings(raw: unknown): AppSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_SETTINGS };
   const obj = raw as Record<string, unknown>;
 
   const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
   const snoozeNum = Number(obj.defaultSnoozeMinutes);
+  const validSnooze =
+    Number.isFinite(snoozeNum) && ALLOWED_SNOOZE_VALUES.has(Math.round(snoozeNum))
+      ? Math.round(snoozeNum)
+      : Number.isFinite(snoozeNum) && snoozeNum >= 1 && snoozeNum <= 120
+      ? Math.round(snoozeNum)
+      : DEFAULT_SETTINGS.defaultSnoozeMinutes;
+
+  let themeMode: ThemeMode = DEFAULT_SETTINGS.themeMode;
+  if (VALID_THEME_MODES.includes(obj.themeMode as ThemeMode)) {
+    themeMode = obj.themeMode as ThemeMode;
+  } else if (typeof obj.darkMode === 'boolean') {
+    themeMode = obj.darkMode ? 'dark' : 'light';
+  }
 
   return {
-    quietHoursEnabled: Boolean(obj.quietHoursEnabled),
+    quietHoursEnabled:
+      typeof obj.quietHoursEnabled === 'boolean'
+        ? obj.quietHoursEnabled
+        : DEFAULT_SETTINGS.quietHoursEnabled,
     quietStart:
       typeof obj.quietStart === 'string' && timePattern.test(obj.quietStart)
         ? obj.quietStart
@@ -138,16 +164,129 @@ function normalizeSettings(raw: unknown): AppSettings {
       typeof obj.quietEnd === 'string' && timePattern.test(obj.quietEnd)
         ? obj.quietEnd
         : DEFAULT_SETTINGS.quietEnd,
-    defaultSnoozeMinutes:
-      Number.isFinite(snoozeNum) && snoozeNum >= 1 && snoozeNum <= 120
-        ? Math.round(snoozeNum)
-        : DEFAULT_SETTINGS.defaultSnoozeMinutes,
-    soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : DEFAULT_SETTINGS.soundEnabled,
-    voiceEnabled: typeof obj.voiceEnabled === 'boolean' ? obj.voiceEnabled : DEFAULT_SETTINGS.voiceEnabled,
+    defaultSnoozeMinutes: validSnooze,
+    soundEnabled:
+      typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : DEFAULT_SETTINGS.soundEnabled,
+    voiceEnabled:
+      typeof obj.voiceEnabled === 'boolean' ? obj.voiceEnabled : DEFAULT_SETTINGS.voiceEnabled,
+    vibrationEnabled:
+      typeof obj.vibrationEnabled === 'boolean'
+        ? obj.vibrationEnabled
+        : DEFAULT_SETTINGS.vibrationEnabled,
     textSize: VALID_TEXT_SIZES.includes(obj.textSize as TextSize)
       ? (obj.textSize as TextSize)
       : DEFAULT_SETTINGS.textSize,
-    darkMode: Boolean(obj.darkMode),
+    themeMode,
+    reduceMotionMode: VALID_REDUCE_MOTION.includes(obj.reduceMotionMode as ReduceMotionMode)
+      ? (obj.reduceMotionMode as ReduceMotionMode)
+      : DEFAULT_SETTINGS.reduceMotionMode,
+  };
+}
+
+export type ImportValidationResult =
+  | {
+      ok: true;
+      preview: { reminderCount: number; logCount: number };
+      payload: StorageExportPayload;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export function parseAndValidateImport(jsonText: string): ImportValidationResult {
+  if (typeof jsonText !== 'string' || !jsonText.trim()) {
+    return { ok: false, error: 'The selected file is empty.' };
+  }
+  if (jsonText.length > MAX_IMPORT_BYTES) {
+    return { ok: false, error: 'That file is too large to import safely.' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, error: 'That file is not valid JSON. Nothing was changed.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Unexpected file structure. Nothing was changed.' };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.reminders) || !Array.isArray(obj.log)) {
+    return {
+      ok: false,
+      error: 'Missing reminders or history log list in this file. Nothing was changed.',
+    };
+  }
+
+  if (obj.reminders.length > MAX_IMPORT_REMINDERS || obj.log.length > MAX_IMPORT_LOG) {
+    return {
+      ok: false,
+      error: 'This backup contains too many entries to import safely.',
+    };
+  }
+
+  const reminders: Reminder[] = [];
+  for (const rawItem of obj.reminders) {
+    if (!rawItem || typeof rawItem !== 'object') {
+      return { ok: false, error: 'One or more reminders in this file are invalid. Nothing was changed.' };
+    }
+    const r = rawItem as Record<string, unknown>;
+    if (typeof r.title !== 'string' || !r.title.trim() || !isValidIsoDate(r.dueAt)) {
+      return { ok: false, error: 'One or more reminders are missing a valid title or date. Nothing was changed.' };
+    }
+    if (r.repeat !== undefined && !VALID_REPEATS.includes(r.repeat as RepeatRule)) {
+      return { ok: false, error: 'Invalid repeat rule found in file. Nothing was changed.' };
+    }
+    if (r.category !== undefined && !VALID_CATEGORIES.includes(r.category as ReminderCategory)) {
+      return { ok: false, error: 'Invalid category found in file. Nothing was changed.' };
+    }
+    if (r.status !== undefined && !VALID_STATUSES.includes(r.status as ReminderStatus)) {
+      return { ok: false, error: 'Invalid status found in file. Nothing was changed.' };
+    }
+    const normalized = normalizeReminder(rawItem);
+    if (!normalized) {
+      return { ok: false, error: 'Invalid reminder entry in file. Nothing was changed.' };
+    }
+    reminders.push(normalized);
+  }
+
+  const log: CompletionLogEntry[] = [];
+  for (const rawLog of obj.log) {
+    if (!rawLog || typeof rawLog !== 'object') {
+      return { ok: false, error: 'Invalid history entry in file. Nothing was changed.' };
+    }
+    const l = rawLog as Record<string, unknown>;
+    if (typeof l.title !== 'string' || !l.title.trim() || !isValidIsoDate(l.completedAt)) {
+      return { ok: false, error: 'One or more history entries are missing a title or timestamp. Nothing was changed.' };
+    }
+    if (l.action !== undefined && l.action !== 'done' && l.action !== 'not_done') {
+      return { ok: false, error: 'Invalid history action in file. Nothing was changed.' };
+    }
+    const normalizedLog = normalizeLogEntry(rawLog);
+    if (!normalizedLog) {
+      return { ok: false, error: 'Invalid history entry in file. Nothing was changed.' };
+    }
+    log.push(normalizedLog);
+  }
+
+  const settings = normalizeSettings(obj.settings);
+
+  return {
+    ok: true,
+    preview: {
+      reminderCount: reminders.length,
+      logCount: log.length,
+    },
+    payload: {
+      version: typeof obj.version === 'number' ? obj.version : 1,
+      exportedAt: isValidIsoDate(obj.exportedAt) ? obj.exportedAt : new Date().toISOString(),
+      reminders,
+      log: log.slice(0, MAX_LOG_ENTRIES),
+      settings,
+    },
   };
 }
 
@@ -158,8 +297,11 @@ export interface ReminderStorage {
   remove(id: string): boolean;
   addLog(entry: Omit<CompletionLogEntry, 'id' | 'completedAt'> & { completedAt?: string }): CompletionLogEntry;
   getLog(): CompletionLogEntry[];
+  clearHistory(): void;
   clearAll(): void;
+  resetEverything(): void;
   exportAll(): StorageExportPayload;
+  applyImport(payload: StorageExportPayload): void;
   getSettings(): AppSettings;
   saveSettings(settings: AppSettings): AppSettings;
   getFiredKeys(): string[];
@@ -378,10 +520,22 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
       return readJsonArray(STORAGE_KEYS.LOG, normalizeLogEntry, 'history log');
     },
 
+    clearHistory(): void {
+      removeRaw(STORAGE_KEYS.LOG);
+    },
+
     clearAll(): void {
       removeRaw(STORAGE_KEYS.REMINDERS);
       removeRaw(STORAGE_KEYS.LOG);
       removeRaw(STORAGE_KEYS.FIRED_KEYS);
+    },
+
+    resetEverything(): void {
+      removeRaw(STORAGE_KEYS.REMINDERS);
+      removeRaw(STORAGE_KEYS.LOG);
+      removeRaw(STORAGE_KEYS.FIRED_KEYS);
+      removeRaw(STORAGE_KEYS.SETTINGS);
+      removeRaw(STORAGE_KEYS.ONBOARDING);
     },
 
     exportAll(): StorageExportPayload {
@@ -392,6 +546,13 @@ export function createReminderStorage(storageArea?: Storage): ReminderStorage {
         log: this.getLog(),
         settings: this.getSettings(),
       };
+    },
+
+    applyImport(payload: StorageExportPayload): void {
+      saveReminders(payload.reminders);
+      saveLog(payload.log);
+      this.saveSettings(payload.settings);
+      removeRaw(STORAGE_KEYS.FIRED_KEYS);
     },
 
     getSettings(): AppSettings {

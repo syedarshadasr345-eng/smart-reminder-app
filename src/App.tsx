@@ -3,6 +3,7 @@ import { BottomNav } from './components/BottomNav';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { MedicineConfirmDialog } from './components/MedicineConfirmDialog';
 import { NudgeAlertBanner } from './components/NudgeAlertBanner';
+import { OnboardingModal } from './components/OnboardingModal';
 import { QuickAddSheet } from './components/QuickAddSheet';
 import { ToastBanner, type ToastMessage } from './components/ToastBanner';
 import {
@@ -12,7 +13,7 @@ import {
 } from './engine/scheduler';
 import { showBackgroundNotification } from './nudge/notifications';
 import { NudgeLadderController } from './nudge/nudgeLadder';
-import { playGentleChime, unlockAudio } from './nudge/sound';
+import { playGentleChime, triggerShortHaptic, unlockAudio } from './nudge/sound';
 import { formatDueSummary } from './parser/timeParser';
 import { AllRemindersPage } from './pages/AllRemindersPage';
 import { HistoryLogPage } from './pages/HistoryLogPage';
@@ -25,6 +26,7 @@ import type {
   CompletionLogEntry,
   NewReminderInput,
   Reminder,
+  StorageExportPayload,
 } from './types/reminder';
 
 function formatLocalClock(date: Date): string {
@@ -46,6 +48,17 @@ export function App() {
     reminderStorage.consumeWarning()
   );
   const [now, setNow] = useState<Date>(() => new Date());
+
+  // Onboarding, Offline & SW Update state
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(
+    () => !reminderStorage.hasCompletedOnboarding()
+  );
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [waitingRegistration, setWaitingRegistration] =
+    useState<ServiceWorkerRegistration | null>(null);
+  const [doneCelebration, setDoneCelebration] = useState(false);
 
   // Alert Queue, Catch-up, Audio Unlock & Confirm Dialogs
   const [alertQueue, setAlertQueue] = useState<Reminder[]>([]);
@@ -96,11 +109,72 @@ export function App() {
     []
   );
 
-  // Sync theme & text size attributes on <html>
+  // Apply theme (light / dark / system), text size & reduce motion cleanly
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', settings.darkMode ? 'dark' : 'light');
-    document.documentElement.setAttribute('data-text-size', settings.textSize);
-  }, [settings.darkMode, settings.textSize]);
+    const applyAppearance = () => {
+      const prefersDark =
+        typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const resolvedTheme =
+        settings.themeMode === 'system'
+          ? prefersDark
+            ? 'dark'
+            : 'light'
+          : settings.themeMode;
+
+      document.documentElement.setAttribute('data-theme', resolvedTheme);
+      document.documentElement.setAttribute('data-text-size', settings.textSize);
+      document.documentElement.setAttribute('data-reduce-motion', settings.reduceMotionMode);
+
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeMeta) {
+        themeMeta.setAttribute(
+          'content',
+          resolvedTheme === 'dark' ? '#181715' : '#FAF6F0'
+        );
+      }
+    };
+
+    applyAppearance();
+
+    if (settings.themeMode === 'system' && window.matchMedia) {
+      const mql = window.matchMedia('(prefers-color-scheme: dark)');
+      mql.addEventListener('change', applyAppearance);
+      return () => mql.removeEventListener('change', applyAppearance);
+    }
+    return undefined;
+  }, [settings.themeMode, settings.textSize, settings.reduceMotionMode]);
+
+  // Reset scroll to top on tab switch
+  const handleSelectTab = (tab: AppTab) => {
+    setActiveTab(tab);
+    try {
+      window.scrollTo({ top: 0 });
+    } catch {
+      // Ignore
+    }
+  };
+
+  // Online / Offline & Service Worker Update listeners
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    const handleSwUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<ServiceWorkerRegistration>).detail;
+      if (detail) setWaitingRegistration(detail);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('kr-sw-update', handleSwUpdate);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('kr-sw-update', handleSwUpdate);
+    };
+  }, []);
 
   // Unlock Web Audio on first user interaction anywhere in the app
   useEffect(() => {
@@ -189,7 +263,7 @@ export function App() {
           wakeLockRef.current = await navigator.wakeLock.request('screen');
         }
       } catch {
-        // Wake lock unsupported or denied — ignore gracefully
+        // Wake lock unsupported or denied
       }
     };
 
@@ -280,6 +354,12 @@ export function App() {
       removeFromAlertLists(reminder.id);
 
       try {
+        if (action === 'done') {
+          triggerShortHaptic(settingsRef.current.vibrationEnabled);
+          setDoneCelebration(true);
+          window.setTimeout(() => setDoneCelebration(false), 1100);
+        }
+
         reminderStorage.addLog({
           reminderId: reminder.id,
           title: reminder.title,
@@ -376,6 +456,7 @@ export function App() {
       const mins = settingsRef.current.defaultSnoozeMinutes || 10;
       const snoozedDueAt = computeSnoozeDueAt(currentNow, mins);
       removeFromAlertLists(reminder.id);
+      triggerShortHaptic(settingsRef.current.vibrationEnabled);
 
       try {
         reminderStorage.update(reminder.id, {
@@ -417,6 +498,37 @@ export function App() {
       }
     });
   }, [showToast]);
+
+  // Onboarding handlers
+  const completeOnboardingWithSound = () => {
+    void unlockAudio().then((ok) => {
+      if (ok) {
+        setAudioBlocked(false);
+        void playGentleChime();
+      }
+    });
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.getVoices();
+      }
+    } catch {
+      // Ignore speech priming error
+    }
+    reminderStorage.setCompletedOnboarding(true);
+    setShowOnboarding(false);
+  };
+
+  const completeOnboardingWithoutSound = () => {
+    const saved = reminderStorage.saveSettings({ ...settings, soundEnabled: false });
+    setSettings(saved);
+    reminderStorage.setCompletedOnboarding(true);
+    setShowOnboarding(false);
+  };
+
+  const handleSkipOnboarding = () => {
+    reminderStorage.setCompletedOnboarding(true);
+    setShowOnboarding(false);
+  };
 
   const handleOpenAdd = () => {
     setEditingReminder(null);
@@ -509,10 +621,80 @@ export function App() {
     }
   };
 
-  const handleUpdateSettings = (next: AppSettings) => {
+  const handleUpdateSettings = (next: AppSettings, confirmText?: string) => {
     const saved = reminderStorage.saveSettings(next);
     setSettings(saved);
     checkStorageWarning();
+    if (confirmText) {
+      showToast({ text: confirmText }, 2500);
+    }
+  };
+
+  const handleClearHistory = () => {
+    reminderStorage.clearHistory();
+    checkStorageWarning();
+    setLogEntries([]);
+    showToast({ text: 'History log cleared.' });
+  };
+
+  const handleImportConfirmed = (payload: StorageExportPayload) => {
+    try {
+      reminderStorage.applyImport(payload);
+      checkStorageWarning();
+      setReminders(reminderStorage.getAll());
+      setLogEntries(reminderStorage.getLog());
+      setSettings(reminderStorage.getSettings());
+      setAlertQueue([]);
+      setMissedAlerts([]);
+      showToast({
+        text: `Imported ${payload.reminders.length} reminder(s) and ${payload.log.length} log entries.`,
+      });
+    } catch {
+      showToast({
+        text: 'Could not import data. Storage may be full.',
+        tone: 'warning',
+      });
+    }
+  };
+
+  const handleDeleteAllData = async () => {
+    ladderRef.current.stop();
+    reminderStorage.resetEverything();
+    try {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // Ignore cache clear failure
+    }
+    setReminders([]);
+    setLogEntries([]);
+    setSettings(reminderStorage.getSettings());
+    setAlertQueue([]);
+    setMissedAlerts([]);
+    setActiveTab('today');
+    setShowOnboarding(true);
+    showToast({ text: 'All local data deleted.' });
+  };
+
+  const handleApplySwUpdate = () => {
+    try {
+      if (waitingRegistration?.waiting) {
+        navigator.serviceWorker.addEventListener(
+          'controllerchange',
+          () => {
+            window.location.reload();
+          },
+          { once: true }
+        );
+        waitingRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      } else {
+        window.location.reload();
+      }
+    } catch {
+      window.location.reload();
+    }
   };
 
   return (
@@ -532,13 +714,39 @@ export function App() {
             </div>
           </div>
 
-          <div className="header-clock" aria-label={`Current local time ${formatLocalClock(now)}`}>
-            {formatLocalClock(now)}
+          <div className="header-clock-row">
+            {doneCelebration && (
+              <span className="done-flash-check" aria-hidden="true">
+                ✓ Done
+              </span>
+            )}
+            <div className="header-clock" aria-label={`Current local time ${formatLocalClock(now)}`}>
+              {formatLocalClock(now)}
+            </div>
           </div>
         </div>
       </header>
 
       <main className="app-main">
+        {!isOnline && (
+          <div className="offline-calm-banner" role="status">
+            You are offline. Everything still works.
+          </div>
+        )}
+
+        {waitingRegistration && (
+          <div className="update-ready-banner" role="status">
+            <span>New version ready.</span>
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={handleApplySwUpdate}
+            >
+              Tap to refresh
+            </button>
+          </div>
+        )}
+
         {storageWarning && (
           <div className="warning-banner" role="status">
             <span>{storageWarning}</span>
@@ -587,12 +795,23 @@ export function App() {
             onOpenAdd={handleOpenAdd}
           />
         )}
-        {activeTab === 'log' && <HistoryLogPage logEntries={logEntries} />}
+        {activeTab === 'log' && (
+          <HistoryLogPage
+            reminders={reminders}
+            logEntries={logEntries}
+            now={now}
+            onClearHistory={handleClearHistory}
+          />
+        )}
         {activeTab === 'settings' && (
           <SettingsPage
             settings={settings}
             onUpdateSettings={handleUpdateSettings}
             onUnlockAudioTest={handleUnlockSound}
+            onImportConfirmed={handleImportConfirmed}
+            onDeleteAllData={() => void handleDeleteAllData()}
+            onReplayOnboarding={() => setShowOnboarding(true)}
+            onErrorNotice={(msg) => showToast({ text: msg, tone: 'warning' })}
           />
         )}
       </main>
@@ -650,7 +869,14 @@ export function App() {
         onCancel={() => setPendingDelete(null)}
       />
 
-      <BottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
+      <OnboardingModal
+        isOpen={showOnboarding}
+        onFinishWithSound={completeOnboardingWithSound}
+        onFinishWithoutSound={completeOnboardingWithoutSound}
+        onSkip={handleSkipOnboarding}
+      />
+
+      <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />
     </div>
   );
 }

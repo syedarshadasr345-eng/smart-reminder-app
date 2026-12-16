@@ -4,8 +4,39 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#FAF6F0" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="KindReminder" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <title>KindReminder — Gentle Memory Aid</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('kr_settings_v1');
+          var s = raw ? JSON.parse(raw) : {};
+          var mode = s && (s.themeMode === 'light' || s.themeMode === 'dark' || s.themeMode === 'system')
+            ? s.themeMode
+            : (s && s.darkMode ? 'dark' : 'light');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var theme = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+          document.documentElement.setAttribute('data-theme', theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#181715' : '#FAF6F0');
+
+          var ts = s && (s.textSize === 'normal' || s.textSize === 'large' || s.textSize === 'xlarge')
+            ? s.textSize
+            : 'normal';
+          document.documentElement.setAttribute('data-text-size', ts);
+
+          var rm = s && (s.reduceMotionMode === 'system' || s.reduceMotionMode === 'on' || s.reduceMotionMode === 'off')
+            ? s.reduceMotionMode
+            : 'system';
+          document.documentElement.setAttribute('data-reduce-motion', rm);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

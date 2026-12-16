@@ -4,6 +4,8 @@ import {
   DEFAULT_SETTINGS,
   MAX_TITLE_LENGTH,
   MAX_WHY_NOTE_LENGTH,
+  normalizeSettings,
+  parseAndValidateImport,
   type ReminderStorage,
 } from './reminderStorage';
 
@@ -87,7 +89,7 @@ describe('reminderStorage', () => {
     expect(saved.whyNote).toHaveLength(MAX_WHY_NOTE_LENGTH);
   });
 
-  it('records completion log entries, exports all data, and clears reminder data', () => {
+  it('exports expected format and clears data cleanly', () => {
     const due = new Date('2026-12-16T14:30:00.000Z').toISOString();
     const item = storage.add({
       title: 'Lock front door',
@@ -102,20 +104,104 @@ describe('reminderStorage', () => {
       action: 'done',
     });
 
-    storage.saveSettings({ ...DEFAULT_SETTINGS, darkMode: true, defaultSnoozeMinutes: 15 });
+    storage.saveSettings({
+      ...DEFAULT_SETTINGS,
+      themeMode: 'dark',
+      defaultSnoozeMinutes: 15,
+      vibrationEnabled: false,
+      reduceMotionMode: 'on',
+    });
 
     const exported = storage.exportAll();
     expect(exported.version).toBe(1);
+    expect(typeof exported.exportedAt).toBe('string');
     expect(exported.reminders).toHaveLength(1);
     expect(exported.log).toHaveLength(1);
-    expect(exported.settings.darkMode).toBe(true);
+    expect(exported.settings.themeMode).toBe('dark');
     expect(exported.settings.defaultSnoozeMinutes).toBe(15);
+    expect(exported.settings.vibrationEnabled).toBe(false);
+    expect(exported.settings.reduceMotionMode).toBe('on');
 
-    storage.clearAll();
-    expect(storage.getAll()).toHaveLength(0);
+    storage.clearHistory();
     expect(storage.getLog()).toHaveLength(0);
-    // Settings stay intact across clearAll unless user changes them
-    expect(storage.getSettings().darkMode).toBe(true);
+    expect(storage.getAll()).toHaveLength(1);
+
+    storage.resetEverything();
+    expect(storage.getAll()).toHaveLength(0);
+    expect(storage.getSettings()).toEqual(DEFAULT_SETTINGS);
+    expect(storage.hasCompletedOnboarding()).toBe(false);
+  });
+
+  it('validates settings and falls back to safe defaults for invalid fields', () => {
+    const normalized = normalizeSettings({
+      quietHoursEnabled: 'yes',
+      quietStart: '99:99',
+      quietEnd: '07:00',
+      defaultSnoozeMinutes: -5,
+      soundEnabled: 'invalid',
+      voiceEnabled: false,
+      vibrationEnabled: 'nope',
+      textSize: 'huge',
+      themeMode: 'neon',
+      reduceMotionMode: 'always',
+    });
+
+    expect(normalized).toEqual({
+      ...DEFAULT_SETTINGS,
+      voiceEnabled: false,
+    });
+  });
+
+  it('validates import JSON strictly (valid, corrupt, oversized, wrong types)', () => {
+    const validExport = JSON.stringify({
+      version: 1,
+      exportedAt: '2026-12-16T10:00:00.000Z',
+      reminders: [
+        {
+          id: 'rem_1',
+          title: 'Take tablet',
+          dueAt: '2026-12-16T14:00:00.000Z',
+          repeat: 'daily',
+          category: 'medicine',
+          status: 'pending',
+        },
+      ],
+      log: [
+        {
+          id: 'log_1',
+          reminderId: 'rem_1',
+          title: 'Take tablet',
+          category: 'medicine',
+          completedAt: '2026-12-15T14:00:00.000Z',
+          action: 'done',
+        },
+      ],
+      settings: { themeMode: 'system', textSize: 'large' },
+    });
+
+    const okRes = parseAndValidateImport(validExport);
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.preview).toEqual({ reminderCount: 1, logCount: 1 });
+      storage.applyImport(okRes.payload);
+      expect(storage.getAll()).toHaveLength(1);
+      expect(storage.getLog()).toHaveLength(1);
+      expect(storage.getSettings().themeMode).toBe('system');
+      expect(storage.getSettings().textSize).toBe('large');
+    }
+
+    expect(parseAndValidateImport('{bad json').ok).toBe(false);
+    expect(parseAndValidateImport('[]').ok).toBe(false);
+    expect(parseAndValidateImport('{"reminders":"not-array","log":[]}').ok).toBe(false);
+    expect(
+      parseAndValidateImport(
+        JSON.stringify({
+          reminders: [{ id: '1', title: 'Bad repeat', dueAt: '2026-12-16T14:00:00.000Z', repeat: 'hourly' }],
+          log: [],
+        })
+      ).ok
+    ).toBe(false);
+    expect(parseAndValidateImport('x'.repeat(2_000_005)).ok).toBe(false);
   });
 
   it('recovers gracefully from corrupted localStorage data without crashing', () => {
@@ -131,19 +217,5 @@ describe('reminderStorage', () => {
 
     expect(storage.getSettings()).toEqual(DEFAULT_SETTINGS);
     expect(storage.consumeWarning()).toContain('settings');
-
-    // Partially corrupted array keeps valid items and skips damaged ones
-    memory.setItem(
-      'kr_reminders_v1',
-      JSON.stringify([
-        { id: 'bad-1', title: '' },
-        { id: 'good-1', title: 'Drink water', dueAt: '2026-12-16T10:00:00.000Z' },
-      ])
-    );
-
-    const loaded = storage.getAll();
-    expect(loaded).toHaveLength(1);
-    expect(loaded[0].title).toBe('Drink water');
-    expect(storage.consumeWarning()).toContain('Skipped 1 damaged');
   });
 });

@@ -136,6 +136,17 @@ export function triggerGentleVibration(): void {
   }
 }
 
+export function triggerShortHaptic(enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(25);
+    }
+  } catch {
+    // Ignore unsupported or blocked vibration
+  }
+}
+
 export function speakReminder(title: string): boolean {
   try {
     if (

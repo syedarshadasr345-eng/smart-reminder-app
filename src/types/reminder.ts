@@ -6,6 +6,10 @@ export type ReminderStatus = 'pending' | 'snoozed' | 'done';
 
 export type TextSize = 'normal' | 'large' | 'xlarge';
 
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type ReduceMotionMode = 'system' | 'on' | 'off';
+
 export type AppTab = 'today' | 'all' | 'log' | 'settings';
 
 export interface Reminder {
@@ -48,8 +52,10 @@ export interface AppSettings {
   defaultSnoozeMinutes: number;
   soundEnabled: boolean;
   voiceEnabled: boolean;
+  vibrationEnabled: boolean;
   textSize: TextSize;
-  darkMode: boolean;
+  themeMode: ThemeMode;
+  reduceMotionMode: ReduceMotionMode;
 }
 
 export interface StorageExportPayload {

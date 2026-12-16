@@ -96,6 +96,22 @@ export const TodayPage: React.FC<TodayPageProps> = ({
   }, [pendingSorted, now]);
 
   const nextDueDate = nextReminder ? new Date(nextReminder.dueAt) : null;
+  const hasDoneToday = reminders.some((r) => {
+    if (!r.lastDoneAt) return false;
+    const d = new Date(r.lastDoneAt);
+    return (
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    );
+  });
+
+  const allDoneMessage =
+    now.getHours() >= 17
+      ? 'All done for today. Enjoy your evening.'
+      : now.getHours() >= 12
+      ? 'All caught up for now. Enjoy your afternoon.'
+      : 'All done for now. Take your time today.';
 
   return (
     <section aria-labelledby="today-heading" className="page-stack">
@@ -118,7 +134,9 @@ export const TodayPage: React.FC<TodayPageProps> = ({
 
       {!nextReminder ? (
         <div className="calm-card empty-card">
-          <p className="empty-title">Nothing planned. Enjoy your day.</p>
+          <p className="empty-title">
+            {hasDoneToday ? allDoneMessage : 'Nothing planned. Enjoy your day.'}
+          </p>
           <p className="muted-text">Tap + whenever you want to add a reminder.</p>
         </div>
       ) : (
